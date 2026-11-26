@@ -1,0 +1,5 @@
+Nov 27 10:00:01 server01 systemd[1]: Started application service.
+Nov 27 10:00:02 server01 sshd[1234]: Accepted password for testuser.
+Nov 27 10:00:03 server01 kernel: Network interface initialized.
+Nov 27 10:00:04 server01 systemd[1]: Database connection timeout.
+Nov 27 10:00:05 server01 sshd[1235]: Failed password for invalid user.

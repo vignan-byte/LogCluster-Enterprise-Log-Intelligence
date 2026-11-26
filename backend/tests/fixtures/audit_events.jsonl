@@ -1,0 +1,5 @@
+{"timestamp": "2026-11-23T11:00:01Z", "level": "INFO", "service": "auth-service", "message": "User login success", "user_id": "usr_1001", "ip": "192.168.1.5"}
+{"timestamp": "2026-11-23T11:00:02Z", "level": "INFO", "service": "order-service", "message": "Order created id=ord_9901 amount=49.99", "user_id": "usr_1001"}
+{"timestamp": "2026-11-23T11:00:03Z", "level": "WARN", "service": "payment-gateway", "message": "Card verification retry attempt 2 for ord_9901", "gateway": "stripe"}
+{"timestamp": "2026-11-23T11:00:04Z", "level": "CRITICAL", "service": "vault", "message": "Unauthorized token exchange attempt from untrusted CIDR 198.51.100.0/24", "action": "vault:token_create"}
+{"timestamp": "2026-11-23T11:00:05Z", "level": "INFO", "service": "audit-stream", "message": "Encrypted compliance log replicated to backup bucket s3://audit-vault-prod", "status": "200"}

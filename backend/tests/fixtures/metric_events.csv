@@ -1,0 +1,6 @@
+timestamp,service,level,metric_name,value,message
+2026-11-23 11:30:00,api-gateway,INFO,cpu_usage,14.5,System CPU utilization nominal
+2026-11-23 11:30:01,api-gateway,INFO,memory_usage,42.1,JVM heap memory within threshold
+2026-11-23 11:30:02,api-gateway,WARN,latency_p99,850.0,Elevated upstream service response latency
+2026-11-23 11:30:03,api-gateway,CRITICAL,thread_pool_exhaustion,100.0,Worker pool active threads reached 100 percent max limit
+2026-11-23 11:30:04,api-gateway,INFO,circuit_breaker,1.0,Circuit breaker opened for payment-service

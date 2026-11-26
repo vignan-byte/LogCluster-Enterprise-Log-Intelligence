@@ -1,0 +1,42 @@
+{
+  "dataset_name": "LogCluster V6 Mandatory 500-Log Deterministic Fixture",
+  "total_records": 500,
+  "format": "standard_syslog_with_utf8_bom",
+  "has_utf8_bom": true,
+  "severity_distribution": {
+    "INFO": 400,
+    "WARN": 40,
+    "ERROR": 60,
+    "CRITICAL": 0
+  },
+  "services": [
+    "auth-service",
+    "order-service",
+    "payment-service",
+    "db-service",
+    "api-gateway"
+  ],
+  "ground_truth_phases": {
+    "steady_state_normal": [
+      1,
+      400
+    ],
+    "database_pool_degradation_warnings": [
+      401,
+      440
+    ],
+    "database_pool_exhaustion_errors": [
+      441,
+      470
+    ],
+    "payment_gateway_timeout_outage": [
+      471,
+      490
+    ],
+    "auth_credential_stuffing_attack": [
+      491,
+      500
+    ]
+  },
+  "checksum_verified": true
+}

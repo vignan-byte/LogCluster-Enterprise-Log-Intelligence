@@ -1,0 +1,82 @@
+{
+  "benchmark_timestamp": "2026-11-25T19:54:27Z",
+  "system_specifications": {
+    "os": "Windows-10-10.0.26300-SP0",
+    "processor": "Intel64 Family 6 Model 186 Stepping 3, GenuineIntel",
+    "cpu_cores_logical": 12,
+    "cpu_cores_physical": 10,
+    "total_ram_gb": 15.65,
+    "available_ram_gb": 4.51,
+    "python_version": "3.10.11"
+  },
+  "benchmarks": [
+    {
+      "event_count": 1000,
+      "parse_throughput_lines_per_sec": 6294.7,
+      "parse_time_ms": 158.86,
+      "tfidf_time_ms": 35.35,
+      "kmeans_time_ms": 1894.31,
+      "kmeans_silhouette": 0.3078,
+      "dbscan_time_ms": 262.9,
+      "dbscan_noise_pct": 39.3,
+      "isolation_forest_time_ms": 869.83,
+      "isolation_forest_anomalies": 61,
+      "svd_reduction_time_ms": 21.04,
+      "svd_total_variance": 0.1082,
+      "peak_rss_mb": 167.18,
+      "peak_python_traced_mb": 21.21,
+      "total_pipeline_time_sec": 3.26
+    },
+    {
+      "event_count": 10000,
+      "parse_throughput_lines_per_sec": 2690.9,
+      "parse_time_ms": 3716.23,
+      "tfidf_time_ms": 492.66,
+      "kmeans_time_ms": 629.9,
+      "kmeans_silhouette": 0.3643,
+      "dbscan_time_ms": 4097.61,
+      "dbscan_noise_pct": 2.81,
+      "isolation_forest_time_ms": 1217.88,
+      "isolation_forest_anomalies": 484,
+      "svd_reduction_time_ms": 241.12,
+      "svd_total_variance": 0.1527,
+      "peak_rss_mb": 2076.27,
+      "peak_python_traced_mb": 1922.03,
+      "total_pipeline_time_sec": 10.82
+    },
+    {
+      "event_count": 50000,
+      "parse_throughput_lines_per_sec": 2605.2,
+      "parse_time_ms": 19192.61,
+      "tfidf_time_ms": 2534.83,
+      "kmeans_time_ms": 1427.84,
+      "kmeans_silhouette": 0.379,
+      "dbscan_time_ms": 19852.37,
+      "dbscan_noise_pct": 1.16,
+      "isolation_forest_time_ms": 2928.03,
+      "isolation_forest_anomalies": 2359,
+      "svd_reduction_time_ms": 370.56,
+      "svd_total_variance": 0.1662,
+      "peak_rss_mb": 2203.69,
+      "peak_python_traced_mb": 1975.08,
+      "total_pipeline_time_sec": 48.56
+    },
+    {
+      "event_count": 100000,
+      "parse_throughput_lines_per_sec": 2169.6,
+      "parse_time_ms": 46091.37,
+      "tfidf_time_ms": 5777.76,
+      "kmeans_time_ms": 1978.84,
+      "kmeans_silhouette": 0.3954,
+      "dbscan_time_ms": 37772.64,
+      "dbscan_noise_pct": 0.97,
+      "isolation_forest_time_ms": 4136.76,
+      "isolation_forest_anomalies": 4750,
+      "svd_reduction_time_ms": 413.67,
+      "svd_total_variance": 0.167,
+      "peak_rss_mb": 2356.1,
+      "peak_python_traced_mb": 2039.39,
+      "total_pipeline_time_sec": 101.52
+    }
+  ]
+}
