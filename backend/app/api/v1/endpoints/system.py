@@ -8,17 +8,22 @@ import sys
 import time
 import psutil
 from datetime import datetime, timedelta
-from typing import Dict, Any, List
-from fastapi import APIRouter, Depends, status
+from typing import Dict, Any, List, Optional
+from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy import or_, text
 
+from app.core.security import get_optional_user
 from app.db.session import get_db
 from app.db.migrations import get_current_revision
 from app.core.config import settings
 from app.core.release import get_release_manifest
+from app.models.dataset import Dataset
 from app.models.job import ProcessingJob, WorkerHeartbeat
+from app.models.log_record import LogRecord
+from app.models.user import UserAccount
+from app.models.versioned_results import IncidentCandidate
 
 router = APIRouter()
 
@@ -156,6 +161,7 @@ def get_system_info(db: Session = Depends(get_db)):
         "database_schema_revision": actual_revision,
         "expected_schema_revision": manifest["database_schema_revision"],
         "supported_capabilities": manifest["supported_capabilities"],
+        "capability_flags": manifest["capability_flags"],
         "status": overall_status,
         "uptime_seconds": uptime_sec,
         "runtime": {
@@ -335,3 +341,127 @@ def run_system_diagnostics(db: Session = Depends(get_db)):
         "diagnostics": results,
         "checks": results,
     }
+
+
+@router.get("/search")
+def global_search(
+    q: str = Query(..., min_length=1, max_length=100),
+    user: Optional[UserAccount] = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+):
+    """Global search across permitted datasets, log messages, and platform modules."""
+    term = q.strip()
+    term_lower = term.lower()
+
+    modules = [
+        {"title": "Mission Control", "route": "/", "keywords": "dashboard overview kpi health"},
+        {"title": "NEXUS Commerce", "route": "/commerce", "keywords": "store cart checkout payment orders faults"},
+        {"title": "Dataset Management", "route": "/datasets", "keywords": "upload csv json log txt seed"},
+        {"title": "Log Explorer", "route": "/logs", "keywords": "search regex filter export timestamps"},
+        {"title": "Cluster Intelligence", "route": "/clusters", "keywords": "kmeans dbscan hierarchical kmedoids elbow"},
+        {"title": "Anomaly Center", "route": "/anomalies", "keywords": "isolation forest lof outlier"},
+        {"title": "Visualization Studio", "route": "/visualizations", "keywords": "pca svd tsne umap scatter plot"},
+        {"title": "Behavior Baselines", "route": "/baselines", "keywords": "drift calibrate unknown patterns"},
+        {"title": "Incident Intelligence", "route": "/incidents", "keywords": "correlation recovery root cause"},
+        {"title": "Model Comparison", "route": "/experiments", "keywords": "experiments benchmark matrix"},
+        {"title": "ML Execution Lab", "route": "/ml-lab", "keywords": "tfidf similarity association rules"},
+        {"title": "Reports & Exports", "route": "/reports", "keywords": "pdf csv json download"},
+        {"title": "Settings & Diagnostics", "route": "/settings", "keywords": "theme auth api keys version diagnostics"},
+    ]
+    matched_modules = [
+        m for m in modules if term_lower in m["title"].lower() or term_lower in m["keywords"]
+    ][:5]
+
+    ds_q = db.query(Dataset)
+    if user is None:
+        ds_q = ds_q.filter(Dataset.is_public_demo == True)
+    elif user.role != "ADMIN":
+        ds_q = ds_q.filter(or_(Dataset.is_public_demo == True, Dataset.owner_id == user.id))
+    permitted_ds = ds_q.all()
+    permitted_ids = [d.id for d in permitted_ds]
+
+    matched_datasets = [
+        {"id": d.id, "name": d.name, "format": d.format_type, "parsed_count": d.parsed_count}
+        for d in permitted_ds
+        if term_lower in (d.name or "").lower() or term_lower in (d.original_filename or "").lower()
+    ][:6]
+
+    matched_logs = []
+    if permitted_ids:
+        esc = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        logs = (
+            db.query(LogRecord)
+            .filter(
+                LogRecord.dataset_id.in_(permitted_ids),
+                or_(
+                    LogRecord.message.ilike(f"%{esc}%", escape="\\"),
+                    LogRecord.service.ilike(f"%{esc}%", escape="\\"),
+                ),
+            )
+            .limit(8)
+            .all()
+        )
+        matched_logs = [
+            {
+                "id": r.id,
+                "dataset_id": r.dataset_id,
+                "line_number": r.line_number,
+                "level": r.level,
+                "service": r.service,
+                "message": (r.message or "")[:120],
+            }
+            for r in logs
+        ]
+
+    return {
+        "query": term,
+        "modules": matched_modules,
+        "datasets": matched_datasets,
+        "logs": matched_logs,
+    }
+
+
+@router.get("/notifications")
+def get_real_notifications(
+    limit: int = Query(15, ge=1, le=50),
+    user: Optional[UserAccount] = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+):
+    """Returns genuine operational notifications derived strictly from real jobs and incidents."""
+    ds_q = db.query(Dataset.id)
+    if user is None:
+        ds_q = ds_q.filter(Dataset.is_public_demo == True)
+    elif user.role != "ADMIN":
+        ds_q = ds_q.filter(or_(Dataset.is_public_demo == True, Dataset.owner_id == user.id))
+    permitted_ids = {r[0] for r in ds_q.all()} | {"system", None, ""}
+
+    notifications: List[Dict[str, Any]] = []
+    jobs = db.query(ProcessingJob).order_by(ProcessingJob.started_at.desc()).limit(limit).all()
+    for j in jobs:
+        if user and user.role == "ADMIN" or j.dataset_id in permitted_ids:
+            sev = "ERROR" if j.status == "FAILED" else ("INFO" if j.status == "COMPLETED" else "WARN")
+            notifications.append({
+                "id": f"job-{j.id}",
+                "kind": "JOB",
+                "severity": sev,
+                "title": f"{j.job_type} — {j.status}",
+                "message": j.error_message or j.phase or f"Job {j.id[:8]} ({j.status})",
+                "route": "/",
+                "timestamp": (j.completed_at or j.started_at).isoformat() + "Z" if (j.completed_at or j.started_at) else None,
+            })
+
+    incs = db.query(IncidentCandidate).order_by(IncidentCandidate.created_at.desc()).limit(10).all()
+    for inc in incs:
+        if user and user.role == "ADMIN" or inc.dataset_id in permitted_ids:
+            notifications.append({
+                "id": f"inc-{inc.id}",
+                "kind": "INCIDENT",
+                "severity": inc.severity,
+                "title": f"Incident {inc.status}: {inc.service}",
+                "message": inc.title,
+                "route": f"/incidents?selected={inc.id}",
+                "timestamp": inc.created_at.isoformat() + "Z" if inc.created_at else None,
+            })
+
+    notifications.sort(key=lambda x: x.get("timestamp") or "", reverse=True)
+    return {"count": len(notifications[:limit]), "items": notifications[:limit]}

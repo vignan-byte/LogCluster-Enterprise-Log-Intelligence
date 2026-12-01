@@ -86,10 +86,10 @@ export const ModelComparisonPage: React.FC<ModelComparisonPageProps> = ({ active
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
         <div>
-          <h2 className="text-xl font-bold text-slate-100 tracking-tight flex items-center gap-2">
+          <h1 className="text-xl font-bold text-slate-100 tracking-tight flex items-center gap-2">
             <GitCompare className="w-5 h-5 text-indigo-400" />
-            <span>Model Comparison & Versioned Experiments</span>
-          </h2>
+            <span>Model Comparison &amp; Versioned Experiments</span>
+          </h1>
           <p className="text-xs text-slate-400 mt-1">
             Empirically evaluate unsupervised clustering and anomaly detection algorithms on identical feature representations with non-destructive version switching.
           </p>

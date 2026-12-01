@@ -3,8 +3,16 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, HTTPException, Query, Body, Depends, Path
 from sqlalchemy.orm import Session
 
+from app.core.security import (
+    assert_dataset_read_access,
+    assert_dataset_write_access,
+    get_current_user,
+    get_optional_user,
+)
 from app.db.session import get_db
+from app.models.dataset import Dataset
 from app.models.log_record import LogRecord
+from app.models.user import UserAccount
 from app.services.incident_service import IncidentService
 from app.services.live_ingest_service import LiveIngestService
 
@@ -63,19 +71,18 @@ def get_incident_detail(
 def trigger_correlation(
     dataset_id: Optional[str] = Query(None),
     sample_window: int = Query(default=100, ge=10, le=500),
+    user: UserAccount = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    Executes incident correlation engine against recent live log events or a stored dataset.
-    Detects cascading service failures and generates evidence-backed incident candidates.
+    Executes incident correlation engine against a stored dataset (strictly isolated)
+    or against the live stream buffer when no dataset_id is specified.
     """
     events: List[Dict[str, Any]] = []
 
-    # 1. Try live buffer first
-    live_events = LiveIngestService.get_recent_events(limit=sample_window)
-    if live_events:
-        events = live_events
-    elif dataset_id:
+    if dataset_id:
+        ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+        assert_dataset_write_access(ds, user)
         records = db.query(LogRecord).filter(LogRecord.dataset_id == dataset_id).order_by(LogRecord.line_number.desc()).limit(sample_window).all()
         events = [
             {
@@ -89,10 +96,13 @@ def trigger_correlation(
             }
             for r in records
         ]
-
-    if not events:
-        from app.services.nexus_demo_service import NexusDemoService
-        events = NexusDemoService.generate_batch(count=50, scenario="DATABASE_CONNECTION_POOL_EXHAUSTION")
+    else:
+        if user.role not in ("ANALYST", "ADMIN"):
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        events = LiveIngestService.get_recent_events(limit=sample_window)
+        if not events:
+            from app.services.nexus_demo_service import NexusDemoService
+            events = NexusDemoService.generate_batch(count=50, scenario="DATABASE_CONNECTION_POOL_EXHAUSTION")
 
     candidates = IncidentService.correlate_incident_candidates(db, events, dataset_id=dataset_id)
     return {
@@ -116,8 +126,11 @@ def update_status(
     status: str = Query(..., description="DETECTED, INVESTIGATING, ACKNOWLEDGED, RECOVERING, RESOLVED, FALSE_POSITIVE"),
     notes: Optional[str] = Query(None),
     author: str = Query(default="SRE Engineer"),
+    user: UserAccount = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    if user.role not in ("ANALYST", "ADMIN"):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
     """Updates lifecycle status for an incident candidate with an optional analyst note."""
     try:
         updated = IncidentService.update_status(db, incident_id, new_status=status, notes=notes, author=author)
@@ -135,8 +148,11 @@ def update_status(
 def verify_recovery(
     incident_id: str = Path(...),
     window_size: int = Query(default=30, ge=10, le=200),
+    user: UserAccount = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    if user.role not in ("ANALYST", "ADMIN"):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
     """
     Executes closed-loop recovery verification on post-mitigation live event stream.
     Certifies if error rates and anomaly scores have converged back to baseline.

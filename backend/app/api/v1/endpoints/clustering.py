@@ -4,10 +4,18 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
+from typing import Optional
+from app.core.security import (
+    assert_dataset_read_access,
+    assert_dataset_write_access,
+    get_current_user,
+    get_optional_user,
+)
 from app.db.session import get_db
 from app.models.log_record import LogRecord
 from app.models.experiment import MLExperiment
 from app.models.dataset import Dataset
+from app.models.user import UserAccount
 from app.ml.clustering.cluster_namer import generate_descriptive_cluster_name
 from app.schemas.clustering import (
     ClusteringRequest,
@@ -25,12 +33,12 @@ def run_clustering(
     dataset_id: str,
     req: ClusteringRequest,
     background: bool = Query(False, description="Execute asynchronously in background"),
+    user: UserAccount = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+    assert_dataset_write_access(ds, user)
     if background:
-        ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
-        if not ds:
-            raise HTTPException(status_code=404, detail=f"Dataset '{dataset_id}' not found")
         try:
             job_id = JobService.submit_task(
                 job_type="CLUSTERING",
@@ -63,8 +71,11 @@ def get_elbow_curve(
     dataset_id: str,
     k_min: int = Query(2, ge=2, le=5),
     k_max: int = Query(8, ge=4, le=15),
+    user: Optional[UserAccount] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
+    ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+    assert_dataset_read_access(ds, user)
     try:
         return MLService.compute_elbow(db, dataset_id, k_min=k_min, k_max=k_max)
     except ValueError as e:
@@ -77,8 +88,11 @@ def get_elbow_curve(
 def get_k_distance_curve(
     dataset_id: str,
     k: int = Query(4, ge=2, le=50),
+    user: Optional[UserAccount] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
+    ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+    assert_dataset_read_access(ds, user)
     try:
         return MLService.compute_k_distance(db, dataset_id, k=k)
     except ValueError as e:
@@ -88,7 +102,13 @@ def get_k_distance_curve(
 
 
 @router.get("/{dataset_id}/latest")
-def get_latest_clustering(dataset_id: str, db: Session = Depends(get_db)):
+def get_latest_clustering(
+    dataset_id: str,
+    user: Optional[UserAccount] = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+):
+    ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+    assert_dataset_read_access(ds, user)
     exp = db.query(MLExperiment).filter(
         MLExperiment.dataset_id == dataset_id,
         MLExperiment.task_type == "CLUSTERING",

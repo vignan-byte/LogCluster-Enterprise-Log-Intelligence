@@ -77,7 +77,7 @@ export const LogTable: React.FC<LogTableProps> = ({
             ) : logs.length === 0 ? (
               <tr>
                 <td colSpan={8} className="py-16 text-center text-slate-500">
-                  No log records match the applied criteria.
+                  No matching records found (0 of 0).
                 </td>
               </tr>
             ) : (
@@ -209,7 +209,9 @@ export const LogTable: React.FC<LogTableProps> = ({
             <option value={100}>100</option>
           </select>
           <span className="text-slate-500 ml-2">
-            Showing {(currentPage - 1) * pageSize + 1} - {Math.min(currentPage * pageSize, totalLogs)} of {totalLogs}
+            {totalLogs === 0
+              ? 'Showing 0 of 0'
+              : `Showing ${(currentPage - 1) * pageSize + 1} - ${Math.min(currentPage * pageSize, totalLogs)} of ${totalLogs}`}
           </span>
         </div>
 

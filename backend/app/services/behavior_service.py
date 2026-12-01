@@ -162,8 +162,14 @@ class BehaviorService:
         if n < 10:
             return {
                 "behavior_state": "INSUFFICIENT_EVIDENCE",
-                "confidence": 1.0,
+                "confidence": 0.0,
                 "summary": f"Sample size ({n} events) is below the minimum evidence threshold (10 events).",
+                "drift_score": 0.0,
+                "current_error_rate": 0.0,
+                "baseline_error_rate": 0.0,
+                "novel_template_ratio": 0.0,
+                "sample_count": n,
+                "affected_services": [],
                 "metrics": {"sample_count": n}
             }
 
@@ -214,12 +220,21 @@ class BehaviorService:
             summary = f"High ratio of unfamiliar log templates ({novel_ratio*100:.1f}%) detected without corresponding error spike."
         else:
             state = "NORMAL"
-            confidence = 0.95
-            summary = "All system telemetry and log distributions align with established operational baseline."
+            if baseline.status != "ESTABLISHED":
+                confidence = 0.35
+                summary = "No calibrated baseline exists for this scope yet; observed error rates appear low but lack historical reference."
+            else:
+                confidence = 0.95
+                summary = "All system telemetry and log distributions align with established operational baseline."
+
+        if baseline.status != "ESTABLISHED" and state != "INSUFFICIENT_EVIDENCE":
+            confidence = min(confidence, 0.45)
 
         return {
             "behavior_state": state,
             "confidence": confidence,
+            "baseline_status": baseline.status,
+            "dataset_id": dataset_id,
             "summary": summary,
             "drift_score": drift_data.get("drift_score", 0.0),
             "current_error_rate": err_rate,

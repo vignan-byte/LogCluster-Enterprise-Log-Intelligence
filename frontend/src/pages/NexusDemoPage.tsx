@@ -257,8 +257,18 @@ export const NexusDemoPage: React.FC = () => {
             min={1}
             max={50}
             value={rate}
-            disabled={!isRunning}
-            onChange={(e) => setRate(Number(e.target.value))}
+            onChange={async (e) => {
+              const nextRate = Number(e.target.value);
+              setRate(nextRate);
+              if (isRunning) {
+                try {
+                  await api.setNexusRate(nextRate);
+                  setActionNotice(`Adjusted NEXUS traffic rate to ${nextRate} EPS.`);
+                } catch (err: any) {
+                  setActionNotice('Rate update error: ' + (err?.message || 'Unable to update EPS'));
+                }
+              }
+            }}
             className="w-full mt-2 accent-indigo-500 cursor-pointer"
           />
           <div className="flex justify-between text-xs text-gray-400 mt-1">

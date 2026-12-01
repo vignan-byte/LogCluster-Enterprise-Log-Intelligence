@@ -15,8 +15,10 @@ from app.services.ml_service import MLService
 from app.services.job_service import JobService
 from app.schemas.clustering import ClusteringRequest
 from app.schemas.anomaly import AnomalyDetectionRequest
+from auth_helper import authenticate_client
 
 client = TestClient(app)
+authenticate_client(client)
 
 
 def test_scenario_a_normal_enterprise_operations():

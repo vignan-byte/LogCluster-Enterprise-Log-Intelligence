@@ -229,7 +229,11 @@ export const MissionControlPage: React.FC<MissionControlProps> = ({ activeDatase
                 <span className="text-xs font-medium">Ingestion Velocity</span>
                 <TrendingUp className="w-4 h-4 text-emerald-400" />
               </div>
-              <div className="text-2xl font-bold text-white">{stats?.events_per_sec ?? 0} <span className="text-xs font-normal text-slate-400">eps</span></div>
+              <div className="text-2xl font-bold text-white">
+                {liveLoading ? <span className="inline-block w-16 h-6 bg-slate-800 rounded animate-pulse align-middle" /> : (
+                  <>{stats?.events_per_sec ?? 0} <span className="text-xs font-normal text-slate-400">eps</span></>
+                )}
+              </div>
               <span className="text-[11px] text-slate-500">Rolling 5-second throughput</span>
             </div>
 
@@ -239,7 +243,9 @@ export const MissionControlPage: React.FC<MissionControlProps> = ({ activeDatase
                 <Server className="w-4 h-4 text-blue-400" />
               </div>
               <div className="text-2xl font-bold text-white">
-                {stats?.buffer_size ?? 0} <span className="text-xs font-normal text-slate-400">/ {stats?.buffer_capacity ?? 2000}</span>
+                {liveLoading ? <span className="inline-block w-24 h-6 bg-slate-800 rounded animate-pulse align-middle" /> : (
+                  <>{stats?.buffer_size ?? 0} <span className="text-xs font-normal text-slate-400">/ {stats?.buffer_capacity ?? 2000}</span></>
+                )}
               </div>
               <span className="text-[11px] text-slate-500">In-memory circular queue</span>
             </div>
@@ -250,7 +256,9 @@ export const MissionControlPage: React.FC<MissionControlProps> = ({ activeDatase
                 <AlertTriangle className="w-4 h-4 text-rose-400" />
               </div>
               <div className="text-2xl font-bold text-rose-400">
-                {stats?.error_count ?? 0} <span className="text-xs font-normal text-slate-400">errors</span>
+                {liveLoading ? <span className="inline-block w-16 h-6 bg-slate-800 rounded animate-pulse align-middle" /> : (
+                  <>{stats?.error_count ?? 0} <span className="text-xs font-normal text-slate-400">errors</span></>
+                )}
               </div>
               <span className="text-[11px] text-slate-500">Active error concentration</span>
             </div>

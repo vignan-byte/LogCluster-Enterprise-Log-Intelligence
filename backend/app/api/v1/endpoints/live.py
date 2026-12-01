@@ -2,9 +2,11 @@ import json
 import asyncio
 import logging
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, HTTPException, Query, Request, Body
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Body
 from fastapi.responses import StreamingResponse
 
+from app.core.security import require_roles
+from app.models.user import UserAccount
 from app.services.live_ingest_service import LiveIngestService
 from app.services.nexus_demo_service import NexusDemoService
 
@@ -26,24 +28,35 @@ def get_buffer(limit: int = Query(default=100, ge=1, le=1000)):
     }
 
 @router.post("/events")
-def ingest_event(payload: Dict[str, Any] = Body(...), dataset_id: Optional[str] = Query(None)):
+def ingest_event(
+    payload: Dict[str, Any] = Body(...),
+    dataset_id: Optional[str] = Query(None),
+    _user: UserAccount = Depends(require_roles("ANALYST", "ADMIN")),
+):
     """Ingests a single structured log event into the live stream."""
     return LiveIngestService.ingest_live_event(payload, dataset_id=dataset_id)
 
 @router.post("/batch")
-def ingest_batch(payload: List[Dict[str, Any]] = Body(...), dataset_id: Optional[str] = Query(None)):
+def ingest_batch(
+    payload: List[Dict[str, Any]] = Body(...),
+    dataset_id: Optional[str] = Query(None),
+    _user: UserAccount = Depends(require_roles("ANALYST", "ADMIN")),
+):
     """Ingests a batch of structured log events into the live stream."""
     count = LiveIngestService.ingest_batch(payload, dataset_id=dataset_id)
     return {"ingested_count": count, "status": "SUCCESS"}
 
 @router.post("/buffer/clear")
-def clear_buffer():
+def clear_buffer(_user: UserAccount = Depends(require_roles("ANALYST", "ADMIN"))):
     """Clears the live event circular buffer."""
     cleared = LiveIngestService.clear_buffer()
     return {"cleared_events": cleared, "status": "CLEARED"}
 
 @router.post("/pause")
-def set_pause(paused: bool = Query(...)):
+def set_pause(
+    paused: bool = Query(...),
+    _user: UserAccount = Depends(require_roles("ANALYST", "ADMIN")),
+):
     """Pauses or resumes live ingestion into buffer."""
     res = LiveIngestService.set_paused(paused)
     return {"is_paused": res}
@@ -101,13 +114,22 @@ def get_nexus_status():
 @router.post("/nexus/start")
 def start_nexus(
     rate_per_sec: float = Query(default=5.0, ge=0.5, le=50.0),
-    scenario: Optional[str] = Query(None)
+    scenario: Optional[str] = Query(None),
+    _user: UserAccount = Depends(require_roles("ANALYST", "ADMIN")),
 ):
     """Starts the NEXUS enterprise microservices traffic generator in the background."""
     return NexusDemoService.start_traffic_generator(rate_per_sec=rate_per_sec, scenario=scenario)
 
+@router.post("/nexus/rate")
+def set_nexus_rate(
+    rate_per_sec: float = Query(..., ge=0.5, le=50.0),
+    _user: UserAccount = Depends(require_roles("ANALYST", "ADMIN")),
+):
+    """Dynamically updates the event rate (events/sec) of the NEXUS simulator."""
+    return NexusDemoService.set_rate(rate_per_sec)
+
 @router.post("/nexus/stop")
-def stop_nexus():
+def stop_nexus(_user: UserAccount = Depends(require_roles("ANALYST", "ADMIN"))):
     """Stops the NEXUS enterprise traffic generator."""
     return NexusDemoService.stop_traffic_generator()
 
@@ -119,7 +141,8 @@ def get_nexus_scenarios():
 @router.post("/nexus/scenario")
 def set_nexus_scenario(
     scenario: str = Query(..., description="Scenario to inject: NORMAL, DATABASE_CONNECTION_POOL_EXHAUSTION, PAYMENT_GATEWAY_OUTAGE, AUTH_BRUTE_FORCE_ATTACK, INVENTORY_RACE_CONDITION, API_LATENCY_BURST, RECOVERING"),
-    duration_sec: float = Query(default=45.0, ge=5.0, le=300.0)
+    duration_sec: float = Query(default=45.0, ge=5.0, le=300.0),
+    _user: UserAccount = Depends(require_roles("ANALYST", "ADMIN")),
 ):
     """Injects a failure scenario into the live NEXUS stream for testing anomaly detection and recovery."""
     try:

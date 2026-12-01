@@ -12,11 +12,14 @@ from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
+from app.core.security import ensure_bootstrap_admin
 from app.db.session import SessionLocal
 from app.db.migrations import run_db_migrations, recover_interrupted_jobs
 from app.api.v1.api import api_router
 from app.services.dataset_service import DatasetService
 from app.middleware.request_id import RequestIDMiddleware
+from app.middleware.security import SecurityHeadersMiddleware
+from app.middleware.rate_limit import RateLimitMiddleware
 
 logger = logging.getLogger("app.main")
 
@@ -29,13 +32,14 @@ async def lifespan(app: FastAPI):
     # 2. Recover interrupted jobs while preserving valid QUEUED durable jobs and live workers
     recover_interrupted_jobs(preserve_queued=True)
 
-    # 3. Seed synthetic demonstration datasets on first startup if empty
+    # 3. Seed synthetic demonstration datasets on first startup if empty + optional bootstrap admin
     db = SessionLocal()
     try:
         from app.models.dataset import Dataset
         count = db.query(Dataset).count()
         if count == 0:
             DatasetService.seed_sample_datasets(db)
+        ensure_bootstrap_admin(db)
     except Exception as e:
         logger.warning(f"Initial sample seeding notice: {e}")
     finally:
@@ -81,8 +85,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Request ID & Latency Tracking Middleware
+# Request ID, Rate Limiting, CORS & Security Headers Middleware
 app.add_middleware(RequestIDMiddleware)
+app.add_middleware(RateLimitMiddleware)
 
 # CORS configuration
 app.add_middleware(
@@ -208,3 +213,7 @@ if (frontend_dist / "index.html").is_file():
             return FileResponse(target)
 
         return FileResponse(frontend_dist / "index.html")
+
+
+# Register SecurityHeadersMiddleware last so it wraps all responses including '/' FileResponse
+app.add_middleware(SecurityHeadersMiddleware)

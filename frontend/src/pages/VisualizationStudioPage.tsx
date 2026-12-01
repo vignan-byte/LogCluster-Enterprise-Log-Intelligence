@@ -22,6 +22,17 @@ export const VisualizationStudioPage: React.FC<VisualizationStudioPageProps> = (
   const [method, setMethod] = useState<string>('svd');
   const [perplexity, setPerplexity] = useState<number>(30);
   const [sampleLimit, setSampleLimit] = useState<number>(2000);
+  const [umapAvailable, setUmapAvailable] = useState<boolean>(false);
+
+  useEffect(() => {
+    api.getSettings()
+      .then((s) => {
+        const avail = Boolean(s?.capability_flags?.umap_available ?? s?.capabilities?.umap_available);
+        setUmapAvailable(avail);
+        if (!avail && method === 'umap') setMethod('svd');
+      })
+      .catch(() => setUmapAvailable(false));
+  }, []);
 
   const loadVisualization = () => {
     if (!activeDatasetId) return;
@@ -137,21 +148,28 @@ export const VisualizationStudioPage: React.FC<VisualizationStudioPageProps> = (
     <div className="space-y-6">
       {/* Header */}
       <div>
-        <h2 className="text-xl font-bold text-slate-100 tracking-tight flex items-center gap-2">
+        <h1 className="text-xl font-bold text-slate-100 tracking-tight flex items-center gap-2">
           <ScatterChart className="w-5 h-5 text-cyan-400" />
           <span>Visualization Studio</span>
-        </h2>
+        </h1>
         <p className="text-xs text-slate-400 mt-1">
-          Explore high-dimensional vector representations in 2D space using TruncatedSVD (sparse PCA) and t-SNE manifold projections.
+          Explore high-dimensional vector representations in 2D space using TruncatedSVD, PCA, and t-SNE manifold projections.
         </p>
       </div>
 
       {/* Projection Controls */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
         <form onSubmit={handleRunReduction} className="space-y-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-200 border-b border-slate-800 pb-3">
-            <Settings2 className="w-4 h-4 text-cyan-400" />
-            <span>Dimensionality Reduction Configuration</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-slate-200 border-b border-slate-800 pb-3">
+            <div className="flex items-center gap-2">
+              <Settings2 className="w-4 h-4 text-cyan-400" />
+              <span>Dimensionality Reduction Configuration</span>
+            </div>
+            {!umapAvailable && (
+              <span className="text-[11px] font-normal text-amber-300 bg-amber-950/50 border border-amber-800/60 px-2.5 py-0.5 rounded-full">
+                UMAP disabled on Render Free runtime (use SVD, PCA, or t-SNE)
+              </span>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 text-xs">
@@ -166,7 +184,9 @@ export const VisualizationStudioPage: React.FC<VisualizationStudioPageProps> = (
                 <option value="svd">TruncatedSVD (Sparse PCA)</option>
                 <option value="pca">Centered PCA</option>
                 <option value="tsne">t-SNE (Non-linear Manifold)</option>
-                <option value="umap">UMAP (Requires umap-learn)</option>
+                <option value="umap" disabled={!umapAvailable}>
+                  {umapAvailable ? 'UMAP (Uniform Manifold)' : 'UMAP (Unavailable in current runtime)'}
+                </option>
               </select>
             </div>
 

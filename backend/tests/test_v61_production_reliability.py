@@ -100,7 +100,7 @@ def test_01_fresh_db_init_and_test_isolation():
         fresh_url = f"sqlite:///{fresh_path.replace(os.sep, '/')}"
         run_db_migrations(db_url=fresh_url)
         rev = get_current_revision(db_url=fresh_url)
-        assert rev == "0005_v6_reliability_and_isolation"
+        assert rev == "0006_v62_security_and_isolation"
         eng = create_configured_engine(fresh_url)
         eng.dispose()
     finally:
@@ -141,7 +141,7 @@ def test_03_hosted_worker_lifespan_heartbeat_and_graceful_shutdown(monkeypatch):
         assert info["runtime"]["hosted_worker_mode"] is True
         assert "hosted_worker" in info["runtime"]["worker_mode"]
         assert info["database_schema_revision"] == get_current_revision()
-        assert info["database_schema_revision"] == "0005_v6_reliability_and_isolation"
+        assert info["database_schema_revision"] == "0006_v62_security_and_isolation"
         # Signal handlers must NOT be overwritten by hosted worker
         assert signal.getsignal(signal.SIGINT) == prev_sigint
 
@@ -585,6 +585,15 @@ def test_15_http_retry_and_shutdown_during_active_execution(monkeypatch):
     db.close()
 
     with TestClient(app) as client:
+        from auth_helper import authenticate_client
+        authenticate_client(client)
+        # Grant dataset ownership to the test analyst session
+        me = client.get("/api/v1/auth/me").json()
+        db_own = SessionLocal()
+        ds_row = db_own.query(Dataset).filter(Dataset.id == ds_id).first()
+        ds_row.owner_id = me["id"]
+        db_own.commit()
+        db_own.close()
         retry_res = client.post(f"/api/v1/jobs/{failed_id}/retry")
         assert retry_res.status_code == 202
         new_job_id = retry_res.json()["job_id"]

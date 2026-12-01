@@ -34,5 +34,7 @@ In accordance with engineering integrity principles, this document provides an h
 ### C. Upstream Starlette Warning
 - `starlette 0.38.6` (bundled with `fastapi 0.115.0`) emits `PendingDeprecationWarning: Please use import python_multipart instead` when `python-multipart >= 0.0.13` is installed. No functional impact occurs.
 
-### D. Single-Tenant Demonstration Auth Model
-- For INT396 academic demonstration convenience, the main analytical endpoints do not enforce multi-tenant JWT RBAC (NEXUS Commerce provides simulated store authentication in its isolated DB). Production multi-tenant deployments should place an auth gateway/reverse proxy in front of `/api/v1`.
+### D. Authentication & Free-Tier Operational Model
+- **V6.2.0 Hardening**: Mutating analytics endpoints, job lifecycle controls, private uploaded datasets, external log ingestion (`/api/v1/ingest/logs` via `X-API-Key`), and NEXUS Commerce storefront carts/orders enforce PBKDF2-SHA256 + HS256 JWT authentication, server-side `RevokedToken` logout revocation, role-based access control (`ADMIN`, `ANALYST`, `VIEWER`), and owner-based dataset tenant isolation.
+- **Controlled Academic Demo Mode**: When `LOGCLUSTER_DEMO_MODE=1` (enabled in Render Free & academic demo environments), users can obtain a temporary 1-click `ANALYST` or `VIEWER` sandbox token without exposing `ADMIN` privileges. Public sample datasets marked `is_public_demo=True` remain readable for evaluation.
+- **UMAP Capability on Render Free**: `umap-learn` (`numba`/`llvmlite`) exceeds Render Free's 512 MB memory envelope. `capability_flags.umap_available` detects runtime availability dynamically; when absent, UMAP execution is rejected cleanly with HTTP `400` and disabled in the UI selector rather than failing mid-job.

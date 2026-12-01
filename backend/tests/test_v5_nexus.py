@@ -4,8 +4,10 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services.nexus_demo_service import NexusDemoService, SERVICES
 from app.services.live_ingest_service import LiveIngestService
+from auth_helper import authenticate_client
 
 client = TestClient(app)
+authenticate_client(client)
 
 def test_nexus_event_generation_normal():
     """Verify normal NEXUS events conform to schema with microservice tags and latencies."""

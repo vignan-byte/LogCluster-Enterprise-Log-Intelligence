@@ -46,10 +46,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -58,3 +58,29 @@ jobs:
         run: |
           npm ci
           npm run build
+
+  docker-build-check:
+    runs-on: ubuntu-latest
+    needs: [backend-tests, frontend-build]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build production Docker image
+        run: |
+          docker build -t logcluster-ci:v6.2.0 .
+
+      - name: Smoke-test Docker container health
+        run: |
+          docker run -d --name logcluster-smoke -p 18000:10000 -e LOGCLUSTER_DEMO_MODE=1 logcluster-ci:v6.2.0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18000/api/v1/health | grep -q '"6.2.0"'; then
+              curl -fsS http://127.0.0.1:18000/api/v1/health
+              docker rm -f logcluster-smoke
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs logcluster-smoke || true
+          docker rm -f logcluster-smoke || true
+          exit 1

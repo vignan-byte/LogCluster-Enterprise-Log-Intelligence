@@ -128,6 +128,14 @@ class NexusDemoService:
         return SCENARIO_REGISTRY
 
     @classmethod
+    def set_rate(cls, rate_per_sec: float) -> Dict[str, Any]:
+        """Dynamically adjusts event generation rate on the active simulator."""
+        with cls._lock:
+            cls._rate_per_sec = max(0.5, min(50.0, float(rate_per_sec)))
+            logger.info(f"NEXUS simulator rate updated to {cls._rate_per_sec} events/s")
+            return cls.get_status()
+
+    @classmethod
     def set_scenario(cls, scenario: str, duration_sec: float = 45.0) -> Dict[str, Any]:
         with cls._lock:
             valid_scenarios = [

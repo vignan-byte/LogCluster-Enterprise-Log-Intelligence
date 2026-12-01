@@ -1,6 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { VisualizationPoint } from '../types';
-import { Eye, Filter, RefreshCw } from 'lucide-react';
+import { Download } from 'lucide-react';
 
 interface ScatterPlot2DProps {
   points: VisualizationPoint[];
@@ -29,6 +29,47 @@ export const ScatterPlot2D: React.FC<ScatterPlot2DProps> = ({
 }) => {
   const [colorMode, setColorMode] = useState<'cluster' | 'anomaly' | 'level'>('cluster');
   const [hoveredPoint, setHoveredPoint] = useState<VisualizationPoint | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+
+  const handleExportSvg = () => {
+    if (!svgRef.current) return;
+    const serializer = new XMLSerializer();
+    const source = serializer.serializeToString(svgRef.current);
+    const blob = new Blob([source], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `logcluster_projection_${method}.svg`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportPng = () => {
+    if (!svgRef.current) return;
+    const serializer = new XMLSerializer();
+    const source = serializer.serializeToString(svgRef.current);
+    const svgBlob = new Blob([source], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width * 2;
+      canvas.height = height * 2;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#020617';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const pngUrl = canvas.toDataURL('image/png');
+        const a = document.createElement('a');
+        a.href = pngUrl;
+        a.download = `logcluster_projection_${method}.png`;
+        a.click();
+      }
+      URL.revokeObjectURL(url);
+    };
+    img.src = url;
+  };
 
   // Compute bounding box
   const bounds = useMemo(() => {
@@ -95,33 +136,58 @@ export const ScatterPlot2D: React.FC<ScatterPlot2DProps> = ({
           </p>
         </div>
 
-        {/* Color mode selector */}
-        <div className="flex items-center gap-2 bg-slate-800 p-1 rounded-lg border border-slate-700 text-xs">
-          <span className="text-slate-400 px-2 font-medium">Color by:</span>
-          <button
-            onClick={() => setColorMode('cluster')}
-            className={`px-2.5 py-1 rounded font-medium transition ${
-              colorMode === 'cluster' ? 'bg-blue-600 text-white shadow' : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Cluster
-          </button>
-          <button
-            onClick={() => setColorMode('anomaly')}
-            className={`px-2.5 py-1 rounded font-medium transition ${
-              colorMode === 'anomaly' ? 'bg-rose-600 text-white shadow' : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Anomaly
-          </button>
-          <button
-            onClick={() => setColorMode('level')}
-            className={`px-2.5 py-1 rounded font-medium transition ${
-              colorMode === 'level' ? 'bg-indigo-600 text-white shadow' : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Severity
-          </button>
+        {/* Color mode selector + Export buttons */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2 bg-slate-800 p-1 rounded-lg border border-slate-700 text-xs">
+            <span className="text-slate-400 px-2 font-medium">Color by:</span>
+            <button
+              type="button"
+              onClick={() => setColorMode('cluster')}
+              className={`px-2.5 py-1 rounded font-medium transition ${
+                colorMode === 'cluster' ? 'bg-blue-600 text-white shadow' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Cluster
+            </button>
+            <button
+              type="button"
+              onClick={() => setColorMode('anomaly')}
+              className={`px-2.5 py-1 rounded font-medium transition ${
+                colorMode === 'anomaly' ? 'bg-rose-600 text-white shadow' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Anomaly
+            </button>
+            <button
+              type="button"
+              onClick={() => setColorMode('level')}
+              className={`px-2.5 py-1 rounded font-medium transition ${
+                colorMode === 'level' ? 'bg-indigo-600 text-white shadow' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Severity
+            </button>
+          </div>
+          {points.length > 0 && (
+            <div className="flex items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={handleExportSvg}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium"
+              >
+                <Download className="w-3.5 h-3.5 text-cyan-400" />
+                <span>SVG</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportPng}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-400" />
+                <span>PNG</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -133,6 +199,7 @@ export const ScatterPlot2D: React.FC<ScatterPlot2DProps> = ({
           </div>
         ) : (
           <svg
+            ref={svgRef}
             viewBox={`0 0 ${width} ${height}`}
             className="w-full h-auto max-h-[500px] select-none"
           >

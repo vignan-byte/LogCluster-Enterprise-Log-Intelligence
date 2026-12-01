@@ -89,7 +89,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({ activeDatasetId }) =
       {/* Header Banner */}
       <div className="flex flex-wrap items-center justify-between gap-4 bg-gradient-to-r from-blue-950/40 via-slate-900 to-indigo-950/40 border border-blue-900/30 rounded-2xl p-6">
         <div>
-          <h2 className="text-2xl font-bold text-slate-100 tracking-tight">System Intelligence Overview</h2>
+          <h1 className="text-2xl font-bold text-slate-100 tracking-tight">System Intelligence Overview</h1>
           <p className="text-sm text-slate-400 mt-1">
             Real-time telemetry, pattern clustering, and unsupervised anomaly detection on active dataset.
           </p>

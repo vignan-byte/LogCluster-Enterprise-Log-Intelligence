@@ -20,14 +20,14 @@ export interface ReleaseManifest {
 export const RELEASE_MANIFEST: ReleaseManifest = {
   applicationName: 'LogCluster',
   applicationTagline: 'Observe. Detect. Understand. Investigate. Verify.',
-  releaseVersion: '6.1.0',
-  releaseName: 'LogCluster V6.1.0 Production Reliability Release',
-  buildId: 'LC-V6.1-RELIABILITY-20261201',
-  buildTimestamp: '2026-12-01T10:30:00Z',
+  releaseVersion: '6.2.0',
+  releaseName: 'LogCluster V6.2.0 Complete Functional & Enterprise Hardening Release',
+  buildId: 'LC-V6.2-HARDENED-20261202',
+  buildTimestamp: '2026-12-02T00:00:00Z',
   apiContractVersion: 'v1',
-  backendExpectedVersion: '6.1.0',
-  mlEngineVersion: '6.1.0',
-  databaseSchemaRevision: '0005_v6_reliability_and_isolation',
+  backendExpectedVersion: '6.2.0',
+  mlEngineVersion: '6.2.0',
+  databaseSchemaRevision: '0006_v62_security_and_isolation',
   supportedCapabilities: [
     'unsupervised_clustering',
     'anomaly_detection',
@@ -42,6 +42,9 @@ export const RELEASE_MANIFEST: ReleaseManifest = {
     'external_application_ingestion',
     'durable_background_jobs',
     'hosted_worker_mode',
-    'dynamic_system_diagnostics'
+    'dynamic_system_diagnostics',
+    'rbac_jwt_csrf_security',
+    'dataset_tenant_isolation',
+    'global_search_and_notifications'
   ]
 };

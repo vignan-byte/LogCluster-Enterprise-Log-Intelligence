@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Integer, DateTime, Text, Enum
+from sqlalchemy import Column, String, Integer, DateTime, Text, Boolean
 import enum
 from app.db.session import Base
 
@@ -19,6 +19,8 @@ class Dataset(Base):
     file_path = Column(String(1024), nullable=False)
     file_size_bytes = Column(Integer, default=0)
     format_type = Column(String(50), default="auto")  # json, csv, log, syslog, etc.
+    owner_id = Column(String(36), nullable=True, index=True)
+    is_public_demo = Column(Boolean, default=False, nullable=False)
     
     total_lines = Column(Integer, default=0)
     parsed_count = Column(Integer, default=0)
