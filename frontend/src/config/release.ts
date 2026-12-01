@@ -1,6 +1,6 @@
 /**
- * LogCluster V6.0.0 — Authoritative Centralized Frontend Release Manifest
- * Phase 34.2 Compliance: Single source of truth for UI versioning and API contract synchronization.
+ * LogCluster V6.1.0 — Authoritative Centralized Frontend Release Manifest
+ * Single source of truth for UI versioning and API contract synchronization.
  */
 
 export interface ReleaseManifest {
@@ -20,14 +20,14 @@ export interface ReleaseManifest {
 export const RELEASE_MANIFEST: ReleaseManifest = {
   applicationName: 'LogCluster',
   applicationTagline: 'Observe. Detect. Understand. Investigate. Verify.',
-  releaseVersion: '6.0.0',
-  releaseName: 'LogCluster V6.0.0 Final Verified Enterprise Release',
-  buildId: 'LC-V6-RELEASE-20261127',
-  buildTimestamp: '2026-11-27T02:30:00Z',
+  releaseVersion: '6.1.0',
+  releaseName: 'LogCluster V6.1.0 Production Reliability Release',
+  buildId: 'LC-V6.1-RELIABILITY-20261201',
+  buildTimestamp: '2026-12-01T10:30:00Z',
   apiContractVersion: 'v1',
-  backendExpectedVersion: '6.0.0',
-  mlEngineVersion: '6.0.0',
-  databaseSchemaRevision: '0005_v6_baseline_isolation',
+  backendExpectedVersion: '6.1.0',
+  mlEngineVersion: '6.1.0',
+  databaseSchemaRevision: '0005_v6_reliability_and_isolation',
   supportedCapabilities: [
     'unsupervised_clustering',
     'anomaly_detection',
@@ -41,6 +41,7 @@ export const RELEASE_MANIFEST: ReleaseManifest = {
     'unknown_log_pattern_taxonomy',
     'external_application_ingestion',
     'durable_background_jobs',
+    'hosted_worker_mode',
     'dynamic_system_diagnostics'
   ]
 };

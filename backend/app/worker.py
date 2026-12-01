@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, Callable
 
 from app.db.session import SessionLocal
+from app.db.retry import run_with_sqlite_retry
 from app.models.job import ProcessingJob, WorkerHeartbeat
 from app.models.dataset import Dataset
 from app.schemas.clustering import ClusteringRequest
@@ -20,25 +21,30 @@ from app.schemas.visualization import VisualizationRequest
 from app.services.ml_service import MLService
 from app.services.dataset_service import DatasetService
 from app.services.report_service import ReportService
+from app.services.job_service import build_bounded_result_summary, _sanitize_public_error
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s"
+    format="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
 )
 logger = logging.getLogger("app.worker")
+
 
 class JobCancelledException(Exception):
     """Raised when a job has cooperative cancellation requested by a user."""
     pass
 
+
 class StaleWorkerFencingException(Exception):
     """Raised when a worker attempts to update or finalize a job whose lease/fencing token was claimed by another worker."""
     pass
 
+
 class _LeaseRenewalThread(threading.Thread):
     """Background daemon thread to continuously renew job lease while execution is active."""
-    def __init__(self, worker: 'LogClusterWorker', job_id: str, interval: float = 5.0):
-        super().__init__(daemon=True)
+
+    def __init__(self, worker: "LogClusterWorker", job_id: str, interval: float = 5.0):
+        super().__init__(daemon=True, name=f"lease-renewal-{job_id[:8]}")
         self.worker = worker
         self.job_id = job_id
         self.interval = interval
@@ -48,8 +54,10 @@ class _LeaseRenewalThread(threading.Thread):
         while not self.stop_event.is_set():
             if self.stop_event.wait(self.interval):
                 break
-            if not self.worker.running and self.stop_event.is_set():
+            if self.worker._stop_event.is_set():
                 break
+            if self.worker.is_continuous:
+                self.worker.register_heartbeat()
             success = self.worker.renew_job_lease(self.job_id)
             if not success:
                 logger.warning(f"Lease renewal thread detected lease loss for job {self.job_id}")
@@ -58,202 +66,291 @@ class _LeaseRenewalThread(threading.Thread):
     def stop(self):
         self.stop_event.set()
 
+
 class LogClusterWorker:
     """
-    Dedicated, durable background worker process for LogCluster enterprise tasks.
+    Durable background worker process for LogCluster enterprise tasks.
     Supports atomic database leasing, heartbeats, dead-worker lease recovery,
-    fencing tokens for distributed split-brain protection, graceful shutdown,
-    cooperative cancellation, and automatic retries.
+    fencing tokens for distributed split-brain protection, graceful cooperative shutdown,
+    cancellation, and automatic bounded retries.
     """
-    def __init__(self, worker_id: Optional[str] = None, poll_interval: float = 1.0, lease_duration_sec: int = 60):
+
+    def __init__(
+        self,
+        worker_id: Optional[str] = None,
+        poll_interval: float = 1.0,
+        lease_duration_sec: int = 60,
+        register_signals: bool = True,
+    ):
         self.hostname = socket.gethostname()
         self.pid = os.getpid()
         self.worker_id = worker_id or f"worker-{self.hostname}-{self.pid}-{uuid.uuid4().hex[:6]}"
         self.poll_interval = poll_interval
         self.lease_duration_sec = lease_duration_sec
-        self.running = False
+        self._stop_event = threading.Event()
+        self._running = False
+        self.is_continuous = False
         self.current_job_id: Optional[str] = None
         self.active_fencing_token: Optional[int] = None
         self.lease_lost: bool = False
-        self._register_signals()
+        if register_signals:
+            self._register_signals()
+
+    @property
+    def running(self) -> bool:
+        return self._running and not self._stop_event.is_set()
+
+    @running.setter
+    def running(self, value: bool) -> None:
+        self._running = bool(value)
+        if value:
+            self._stop_event.clear()
+        else:
+            self._stop_event.set()
+
+    def request_stop(self) -> None:
+        """Signals the worker loop to stop cooperatively without acquiring new jobs."""
+        self.running = False
 
     def _register_signals(self):
         try:
             signal.signal(signal.SIGINT, self._handle_shutdown)
             signal.signal(signal.SIGTERM, self._handle_shutdown)
         except Exception:
-            pass  # On Windows, some signals may be limited in secondary threads
+            pass  # Signals can only be registered in the main interpreter thread
 
     def _handle_shutdown(self, signum, frame):
         logger.info(f"Worker {self.worker_id} received shutdown signal ({signum}). Initiating graceful termination...")
-        self.running = False
+        self.request_stop()
 
-    def register_heartbeat(self):
-        """Records worker liveness in worker_heartbeats table."""
-        db = SessionLocal()
+    def register_heartbeat(self, status_override: Optional[str] = None) -> bool:
+        """Records continuous worker liveness in worker_heartbeats table."""
+        def _hb():
+            db = SessionLocal()
+            try:
+                hb = db.query(WorkerHeartbeat).filter(WorkerHeartbeat.worker_id == self.worker_id).first()
+                now = datetime.utcnow()
+                target_status = status_override or ("ACTIVE" if self.running else "STOPPED")
+                if not hb:
+                    hb = WorkerHeartbeat(
+                        worker_id=self.worker_id,
+                        hostname=self.hostname,
+                        pid=self.pid,
+                        last_heartbeat=now,
+                        status=target_status,
+                        started_at=now,
+                    )
+                    db.add(hb)
+                else:
+                    hb.last_heartbeat = now
+                    hb.hostname = self.hostname
+                    hb.pid = self.pid
+                    hb.status = target_status
+                db.commit()
+                return True
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+
         try:
-            hb = db.query(WorkerHeartbeat).filter(WorkerHeartbeat.worker_id == self.worker_id).first()
-            now = datetime.utcnow()
-            if not hb:
-                hb = WorkerHeartbeat(
-                    worker_id=self.worker_id,
-                    hostname=self.hostname,
-                    pid=self.pid,
-                    last_heartbeat=now,
-                    status="ACTIVE",
-                    started_at=now
-                )
-                db.add(hb)
-            else:
-                hb.last_heartbeat = now
-                hb.hostname = self.hostname
-                hb.pid = self.pid
-                hb.status = "ACTIVE" if self.running else "SHUTTING_DOWN"
-            db.commit()
+            return run_with_sqlite_retry(_hb, max_attempts=3, op_name="worker_heartbeat")
         except Exception as e:
             logger.warning(f"Failed to record worker heartbeat: {e}")
-            db.rollback()
-        finally:
-            db.close()
+            return False
 
     def renew_job_lease(self, job_id: str) -> bool:
-        """Extends lease timeout on currently active job asserting fencing token to prevent premature reclamation."""
-        db = SessionLocal()
-        try:
-            query = db.query(ProcessingJob).filter(
-                ProcessingJob.id == job_id,
-                ProcessingJob.worker_id == self.worker_id,
-                ProcessingJob.status == "RUNNING"
-            )
-            if self.active_fencing_token is not None:
-                query = query.filter(ProcessingJob.fencing_token == self.active_fencing_token)
+        """
+        Extends lease timeout on currently active job asserting fencing token.
+        Does not falsely mark lease_lost on transient SQLite lock contention.
+        """
+        def _renew():
+            db = SessionLocal()
+            try:
+                query = db.query(ProcessingJob).filter(
+                    ProcessingJob.id == job_id,
+                    ProcessingJob.worker_id == self.worker_id,
+                    ProcessingJob.status == "RUNNING",
+                )
+                if self.active_fencing_token is not None:
+                    query = query.filter(ProcessingJob.fencing_token == self.active_fencing_token)
 
-            now = datetime.utcnow()
-            rows_updated = query.update({
-                ProcessingJob.lease_timeout: now + timedelta(seconds=self.lease_duration_sec)
-            })
-            db.commit()
+                now = datetime.utcnow()
+                rows_updated = query.update({
+                    ProcessingJob.lease_timeout: now + timedelta(seconds=self.lease_duration_sec),
+                    ProcessingJob.updated_at: now,
+                })
+                db.commit()
+                return rows_updated
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+
+        try:
+            rows_updated = run_with_sqlite_retry(_renew, max_attempts=4, op_name=f"renew_lease_{job_id[:8]}")
             if rows_updated == 0:
-                logger.warning(f"Worker {self.worker_id} lost lease for job {job_id} (fencing_token={self.active_fencing_token})")
+                logger.warning(
+                    f"Worker {self.worker_id} lost lease for job {job_id} (fencing_token={self.active_fencing_token})"
+                )
                 self.lease_lost = True
                 return False
             return True
         except Exception as e:
-            logger.warning(f"Failed to renew lease for job {job_id}: {e}")
-            db.rollback()
-            return False
-        finally:
-            db.close()
+            logger.warning(f"Transient failure renewing lease for job {job_id}: {e}")
+            return True  # Do not kill a healthy computation over a temporary lock; fencing check at commit guards correctness
 
     def recover_expired_leases(self):
         """Finds active jobs whose worker lease expired, and safely requeues or fails them with fencing token bump."""
-        db = SessionLocal()
-        try:
-            now = datetime.utcnow()
-            expired_jobs = db.query(ProcessingJob).filter(
-                ProcessingJob.status == "RUNNING",
-                ProcessingJob.lease_timeout.isnot(None),
-                ProcessingJob.lease_timeout < now
-            ).all()
+        def _recover():
+            db = SessionLocal()
+            try:
+                now = datetime.utcnow()
+                expired_jobs = db.query(ProcessingJob).filter(
+                    ProcessingJob.status == "RUNNING",
+                    ProcessingJob.lease_timeout.isnot(None),
+                    ProcessingJob.lease_timeout < now,
+                ).all()
 
-            for job in expired_jobs:
-                job.fencing_token = (job.fencing_token or 0) + 1
-                if job.retry_count < job.max_retries:
-                    job.retry_count += 1
-                    job.status = "QUEUED"
-                    job.worker_id = None
-                    job.lease_timeout = None
-                    job.phase = f"Requeued after worker lease timeout (attempt {job.retry_count}/{job.max_retries})"
-                    logger.warning(f"Requeued job {job.id} ({job.job_type}) after lease expired. Fencing token bumped to {job.fencing_token}. Attempt {job.retry_count}/{job.max_retries}")
-                else:
-                    job.status = "FAILED"
-                    job.error_message = f"Job lease expired (worker {job.worker_id}) and exceeded maximum retries ({job.max_retries})."
-                    job.completed_at = now
-                    logger.error(f"Marked job {job.id} FAILED after exceeding retries on lease timeout. Fencing token bumped to {job.fencing_token}.")
-            if expired_jobs:
-                db.commit()
+                for job in expired_jobs:
+                    job.fencing_token = (job.fencing_token or 0) + 1
+                    job.updated_at = now
+                    if (job.retry_count or 0) < (job.max_retries or 0):
+                        job.retry_count = (job.retry_count or 0) + 1
+                        job.status = "QUEUED"
+                        job.worker_id = None
+                        job.lease_timeout = None
+                        job.phase = f"Requeued after worker lease timeout (attempt {job.retry_count}/{job.max_retries})"
+                        logger.warning(
+                            f"Requeued job {job.id} ({job.job_type}) after lease expired. "
+                            f"Fencing token bumped to {job.fencing_token}. Attempt {job.retry_count}/{job.max_retries}"
+                        )
+                    else:
+                        job.status = "FAILED"
+                        job.error_message = (
+                            f"Job lease expired (worker {job.worker_id}) and exceeded maximum retries ({job.max_retries})."
+                        )
+                        job.lease_timeout = None
+                        job.completed_at = now
+                        logger.error(
+                            f"Marked job {job.id} FAILED after exceeding retries on lease timeout. "
+                            f"Fencing token bumped to {job.fencing_token}."
+                        )
+                if expired_jobs:
+                    db.commit()
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+
+        try:
+            run_with_sqlite_retry(_recover, max_attempts=3, op_name="recover_expired_leases")
         except Exception as e:
             logger.error(f"Error recovering expired leases: {e}")
-            db.rollback()
-        finally:
-            db.close()
 
     def acquire_next_job(self) -> Optional[ProcessingJob]:
-        """Atomically leases the oldest QUEUED job and increments the fencing token."""
-        db = SessionLocal()
-        try:
-            now = datetime.utcnow()
-            # Select oldest queued job
-            job = db.query(ProcessingJob).filter(
-                ProcessingJob.status == "QUEUED"
-            ).order_by(ProcessingJob.started_at.asc()).first()
-
-            if not job:
-                return None
-
-            new_token = (job.fencing_token or 0) + 1
-            lease_expires = now + timedelta(seconds=self.lease_duration_sec)
-            rows_updated = db.query(ProcessingJob).filter(
-                ProcessingJob.id == job.id,
-                ProcessingJob.status == "QUEUED"
-            ).update({
-                ProcessingJob.status: "RUNNING",
-                ProcessingJob.worker_id: self.worker_id,
-                ProcessingJob.fencing_token: new_token,
-                ProcessingJob.lease_timeout: lease_expires,
-                ProcessingJob.phase: "Job acquired by worker"
-            })
-            db.commit()
-
-            if rows_updated == 1:
-                self.active_fencing_token = new_token
-                self.lease_lost = False
-                db.refresh(job)
-                logger.info(f"Worker {self.worker_id} acquired job {job.id} ({job.job_type}) with fencing_token={new_token} for dataset '{job.dataset_id}'")
-                return job
+        """Atomically leases the oldest QUEUED durable job and increments the fencing token."""
+        if self._stop_event.is_set():
             return None
+
+        def _acq():
+            db = SessionLocal()
+            try:
+                now = datetime.utcnow()
+                job = db.query(ProcessingJob).filter(
+                    ProcessingJob.status == "QUEUED",
+                    ProcessingJob.execution_mode == "DURABLE_QUEUE",
+                    ProcessingJob.cancellation_requested == False,
+                ).order_by(ProcessingJob.started_at.asc()).first()
+
+                if not job:
+                    return None
+
+                new_token = (job.fencing_token or 0) + 1
+                lease_expires = now + timedelta(seconds=self.lease_duration_sec)
+                rows_updated = db.query(ProcessingJob).filter(
+                    ProcessingJob.id == job.id,
+                    ProcessingJob.status == "QUEUED",
+                    ProcessingJob.execution_mode == "DURABLE_QUEUE",
+                    ProcessingJob.cancellation_requested == False,
+                ).update({
+                    ProcessingJob.status: "RUNNING",
+                    ProcessingJob.worker_id: self.worker_id,
+                    ProcessingJob.fencing_token: new_token,
+                    ProcessingJob.lease_timeout: lease_expires,
+                    ProcessingJob.phase: "Job acquired by worker",
+                    ProcessingJob.updated_at: now,
+                })
+                db.commit()
+
+                if rows_updated == 1:
+                    self.active_fencing_token = new_token
+                    self.lease_lost = False
+                    db.refresh(job)
+                    logger.info(
+                        f"Worker {self.worker_id} acquired job {job.id} ({job.job_type}) "
+                        f"with fencing_token={new_token} for dataset '{job.dataset_id}'"
+                    )
+                    return job
+                return None
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+
+        try:
+            return run_with_sqlite_retry(_acq, max_attempts=3, op_name="acquire_next_job")
         except Exception as e:
             logger.error(f"Error acquiring job: {e}")
-            db.rollback()
             return None
-        finally:
-            db.close()
 
     def acquire_specific_job(self, job_id: str) -> Optional[ProcessingJob]:
-        """Atomically leases a specific job by ID (used for embedded/direct dispatch)."""
-        db = SessionLocal()
-        try:
-            now = datetime.utcnow()
-            job = db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
-            if not job or job.status not in ("QUEUED", "RUNNING"):
+        """Atomically leases a specific QUEUED job by ID (used for embedded one-shot dispatch)."""
+        def _acq_specific():
+            db = SessionLocal()
+            try:
+                now = datetime.utcnow()
+                job = db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
+                if not job or job.status != "QUEUED" or job.cancellation_requested:
+                    return None
+
+                new_token = (job.fencing_token or 0) + 1
+                lease_expires = now + timedelta(seconds=self.lease_duration_sec)
+                rows_updated = db.query(ProcessingJob).filter(
+                    ProcessingJob.id == job_id,
+                    ProcessingJob.status == "QUEUED",
+                    ProcessingJob.cancellation_requested == False,
+                ).update({
+                    ProcessingJob.status: "RUNNING",
+                    ProcessingJob.worker_id: self.worker_id,
+                    ProcessingJob.fencing_token: new_token,
+                    ProcessingJob.lease_timeout: lease_expires,
+                    ProcessingJob.phase: "Job acquired by worker",
+                    ProcessingJob.updated_at: now,
+                })
+                db.commit()
+
+                if rows_updated == 1:
+                    self.active_fencing_token = new_token
+                    self.lease_lost = False
+                    db.refresh(job)
+                    return job
                 return None
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
 
-            new_token = (job.fencing_token or 0) + 1
-            lease_expires = now + timedelta(seconds=self.lease_duration_sec)
-            rows_updated = db.query(ProcessingJob).filter(
-                ProcessingJob.id == job_id,
-                ProcessingJob.status.in_(["QUEUED", "RUNNING"])
-            ).update({
-                ProcessingJob.status: "RUNNING",
-                ProcessingJob.worker_id: self.worker_id,
-                ProcessingJob.fencing_token: new_token,
-                ProcessingJob.lease_timeout: lease_expires,
-                ProcessingJob.phase: "Job acquired by worker"
-            })
-            db.commit()
-
-            if rows_updated == 1:
-                self.active_fencing_token = new_token
-                self.lease_lost = False
-                db.refresh(job)
-                return job
-            return None
+        try:
+            return run_with_sqlite_retry(_acq_specific, max_attempts=3, op_name=f"acquire_specific_{job_id[:8]}")
         except Exception as e:
             logger.error(f"Error acquiring specific job {job_id}: {e}")
-            db.rollback()
             return None
-        finally:
-            db.close()
 
     def execute_job(self, job_id: str):
         """Executes a leased job with fencing token validation, lease renewal, and cooperative cancellation."""
@@ -277,40 +374,55 @@ class LogClusterWorker:
                     payload = json.loads(job.payload_json)
                 except Exception:
                     payload = {}
+            # Release initial read transaction before ML execution starts
+            db.rollback()
 
-            # Start background lease renewal
+            # Start background lease renewal thread
             renewal_interval = max(2.0, min(10.0, self.lease_duration_sec / 3.0))
             renewal_thread = _LeaseRenewalThread(self, job_id, interval=renewal_interval)
             renewal_thread.start()
 
-            # Progress callback for the workload
             def progress_callback(percent: int, phase_description: str = ""):
                 if self.lease_lost:
                     raise StaleWorkerFencingException(
                         f"Worker {self.worker_id} lease lost for job {job_id} (fencing token bumped)."
                     )
 
-                w_db = SessionLocal()
-                try:
-                    current_job = w_db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
-                    if not current_job or current_job.cancellation_requested or current_job.status == "CANCELLED":
-                        raise JobCancelledException(f"Job {job_id} was cancelled by user request.")
+                def _prog():
+                    w_db = SessionLocal()
+                    try:
+                        current_job = w_db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
+                        if not current_job or current_job.cancellation_requested or current_job.status == "CANCELLED":
+                            raise JobCancelledException(f"Job {job_id} was cancelled by user request.")
 
-                    if current_job.fencing_token != self.active_fencing_token:
-                        self.lease_lost = True
-                        raise StaleWorkerFencingException(
-                            f"Job {job_id} fencing token mismatch ({current_job.fencing_token} != {self.active_fencing_token}). Stale worker."
-                        )
+                        if current_job.fencing_token != self.active_fencing_token:
+                            self.lease_lost = True
+                            raise StaleWorkerFencingException(
+                                f"Job {job_id} fencing token mismatch ({current_job.fencing_token} != {self.active_fencing_token}). Stale worker."
+                            )
 
-                    current_job.progress = min(max(int(percent), 0), 99)
-                    if phase_description:
-                        current_job.phase = phase_description
-                    current_job.lease_timeout = datetime.utcnow() + timedelta(seconds=self.lease_duration_sec)
-                    w_db.commit()
-                finally:
-                    w_db.close()
+                        now = datetime.utcnow()
+                        current_job.progress = min(max(int(percent), 0), 99)
+                        if phase_description:
+                            current_job.phase = phase_description[:100]
+                        current_job.lease_timeout = now + timedelta(seconds=self.lease_duration_sec)
+                        current_job.updated_at = now
+                        w_db.commit()
+                    except (JobCancelledException, StaleWorkerFencingException):
+                        w_db.rollback()
+                        raise
+                    except Exception:
+                        w_db.rollback()
+                        raise
+                    finally:
+                        w_db.close()
 
-            logger.info(f"Executing {job_type} job {job_id} on dataset '{dataset_id}' with fencing_token={self.active_fencing_token}...")
+                run_with_sqlite_retry(_prog, max_attempts=4, op_name=f"progress_{job_id[:8]}")
+
+            logger.info(
+                f"Executing {job_type} job {job_id} on dataset '{dataset_id}' "
+                f"with fencing_token={self.active_fencing_token}..."
+            )
             result = self._dispatch_task(job_type, dataset_id, payload, progress_callback)
 
             if self.lease_lost:
@@ -318,41 +430,37 @@ class LogClusterWorker:
                     f"Worker {self.worker_id} finished computation but lease was lost. Refusing to publish stale result."
                 )
 
-            # Build result summary
-            summary = None
-            if hasattr(result, "model_dump"):
-                summary = result.model_dump()
-            elif isinstance(result, dict):
-                summary = result
-            elif isinstance(result, (list, str, int, float, bool)):
-                summary = {"output": result}
+            summary_str = build_bounded_result_summary(result)
 
-            summary_str = None
-            if summary is not None:
+            def _commit_completed():
+                f_db = SessionLocal()
                 try:
-                    summary_str = json.dumps(summary, default=str)[:8000]
+                    now = datetime.utcnow()
+                    rows_updated = f_db.query(ProcessingJob).filter(
+                        ProcessingJob.id == job_id,
+                        ProcessingJob.worker_id == self.worker_id,
+                        ProcessingJob.fencing_token == self.active_fencing_token,
+                        ProcessingJob.status == "RUNNING",
+                    ).update({
+                        ProcessingJob.status: "COMPLETED",
+                        ProcessingJob.progress: 100,
+                        ProcessingJob.phase: "Execution completed successfully",
+                        ProcessingJob.completed_at: now,
+                        ProcessingJob.updated_at: now,
+                        ProcessingJob.error_message: None,
+                        ProcessingJob.error_traceback: None,
+                        ProcessingJob.lease_timeout: None,
+                        ProcessingJob.result_summary: summary_str,
+                    })
+                    f_db.commit()
+                    return rows_updated
                 except Exception:
-                    summary_str = str(summary)[:8000]
+                    f_db.rollback()
+                    raise
+                finally:
+                    f_db.close()
 
-            # Mark completed atomically with fencing token assertion
-            now = datetime.utcnow()
-            rows_updated = db.query(ProcessingJob).filter(
-                ProcessingJob.id == job_id,
-                ProcessingJob.worker_id == self.worker_id,
-                ProcessingJob.fencing_token == self.active_fencing_token,
-                ProcessingJob.status == "RUNNING"
-            ).update({
-                ProcessingJob.status: "COMPLETED",
-                ProcessingJob.progress: 100,
-                ProcessingJob.phase: "Execution completed successfully",
-                ProcessingJob.completed_at: now,
-                ProcessingJob.error_message: None,
-                ProcessingJob.error_traceback: None,
-                ProcessingJob.lease_timeout: None,
-                ProcessingJob.result_summary: summary_str
-            })
-            db.commit()
-
+            rows_updated = run_with_sqlite_retry(_commit_completed, max_attempts=5, op_name=f"complete_{job_id[:8]}")
             if rows_updated == 0:
                 raise StaleWorkerFencingException(
                     f"Worker {self.worker_id} could not commit COMPLETED for job {job_id}: lease lost or fencing token changed."
@@ -361,52 +469,77 @@ class LogClusterWorker:
             logger.info(f"Successfully completed {job_type} job {job_id} (fencing_token={self.active_fencing_token}).")
 
         except JobCancelledException as e:
-            db.rollback()
             logger.warning(f"Job {job_id} cancelled during execution: {e}")
-            job = db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
-            if job:
-                job.status = "CANCELLED"
-                job.phase = "Cancelled"
-                job.error_message = "Job execution cancelled by user request."
-                job.completed_at = datetime.utcnow()
-                job.lease_timeout = None
-                db.commit()
+
+            def _mark_cancelled():
+                c_db = SessionLocal()
+                try:
+                    job_row = c_db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
+                    if job_row and job_row.fencing_token == self.active_fencing_token:
+                        now = datetime.utcnow()
+                        job_row.status = "CANCELLED"
+                        job_row.phase = "Cancelled"
+                        job_row.error_message = "Job execution cancelled by user request."
+                        job_row.completed_at = now
+                        job_row.updated_at = now
+                        job_row.lease_timeout = None
+                        c_db.commit()
+                except Exception:
+                    c_db.rollback()
+                    raise
+                finally:
+                    c_db.close()
+
+            run_with_sqlite_retry(_mark_cancelled, max_attempts=4, op_name=f"cancel_{job_id[:8]}")
 
         except StaleWorkerFencingException as e:
-            db.rollback()
-            logger.error(f"STALE WORKER DETECTED for job {job_id}: {e}. Discarding write to preserve distributed consistency.")
+            logger.error(f"STALE WORKER DETECTED for job {job_id}: {e}. Discarding write to preserve consistency.")
 
         except Exception as e:
-            db.rollback()
             tb = traceback.format_exc()
             logger.error(f"Execution failed for job {job_id}: {e}\n{tb}")
-            job = db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
-            if job and job.fencing_token == self.active_fencing_token:
-                now = datetime.utcnow()
-                # Check for retry
-                if job.retry_count < job.max_retries and self._is_retryable(e):
-                    job.retry_count += 1
-                    job.status = "QUEUED"
-                    job.worker_id = None
-                    job.lease_timeout = None
-                    job.fencing_token = (job.fencing_token or 0) + 1
-                    job.phase = f"Retrying task after error (attempt {job.retry_count}/{job.max_retries}): {str(e)[:60]}"
-                    job.error_message = str(e)
-                    job.error_traceback = tb
-                    logger.info(f"Scheduled retry for job {job_id} ({job.retry_count}/{job.max_retries})")
-                else:
-                    job.status = "FAILED"
-                    job.phase = "Failed"
-                    job.error_message = str(e)
-                    job.error_traceback = tb
-                    job.completed_at = now
-                    job.lease_timeout = None
-                db.commit()
-            elif job:
-                logger.error(f"Failed job {job_id} had fencing token mismatch; ignoring failure write.")
+            public_msg = _sanitize_public_error(e)
+
+            def _mark_failed_or_retry():
+                e_db = SessionLocal()
+                try:
+                    job_row = e_db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
+                    if job_row and job_row.fencing_token == self.active_fencing_token:
+                        now = datetime.utcnow()
+                        if (job_row.retry_count or 0) < (job_row.max_retries or 0) and self._is_retryable(e):
+                            job_row.retry_count = (job_row.retry_count or 0) + 1
+                            job_row.status = "QUEUED"
+                            job_row.worker_id = None
+                            job_row.lease_timeout = None
+                            job_row.fencing_token = (job_row.fencing_token or 0) + 1
+                            job_row.phase = f"Retrying task after error (attempt {job_row.retry_count}/{job_row.max_retries})"
+                            job_row.error_message = public_msg
+                            job_row.error_traceback = tb
+                            job_row.updated_at = now
+                            logger.info(f"Scheduled retry for job {job_id} ({job_row.retry_count}/{job_row.max_retries})")
+                        else:
+                            job_row.status = "FAILED"
+                            job_row.phase = "Failed"
+                            job_row.error_message = public_msg
+                            job_row.error_traceback = tb
+                            job_row.completed_at = now
+                            job_row.updated_at = now
+                            job_row.lease_timeout = None
+                        e_db.commit()
+                    elif job_row:
+                        logger.error(f"Failed job {job_id} had fencing token mismatch; ignoring failure write.")
+                except Exception:
+                    e_db.rollback()
+                    raise
+                finally:
+                    e_db.close()
+
+            run_with_sqlite_retry(_mark_failed_or_retry, max_attempts=4, op_name=f"fail_{job_id[:8]}")
+
         finally:
             if renewal_thread:
                 renewal_thread.stop()
+                renewal_thread.join(timeout=3.0)
             self.current_job_id = None
             self.active_fencing_token = None
             self.lease_lost = False
@@ -435,7 +568,12 @@ class LogClusterWorker:
                 return DatasetService.ingest_file(db, ds, batch_size=batch_size, progress_callback=progress_callback)
 
             elif job_type in ("REPORT_GENERATION", "REPORT"):
-                return ReportService.generate_json_report(db, dataset_id)
+                if progress_callback:
+                    progress_callback(25, "Compiling dataset analytics and ML summaries")
+                report = ReportService.generate_json_report(db, dataset_id)
+                if progress_callback:
+                    progress_callback(85, "Finalizing report output")
+                return report
 
             else:
                 raise ValueError(f"Unknown background task type: {job_type}")
@@ -445,48 +583,58 @@ class LogClusterWorker:
     def _is_retryable(self, exc: Exception) -> bool:
         """Determines if a failure is transient and safe to retry automatically."""
         if isinstance(exc, (ValueError, KeyError, TypeError, json.JSONDecodeError)):
-            return False  # Input validation bugs are deterministic, do not retry
+            return False
         return True
 
     def run_loop(self):
-        """Main execution loop for dedicated worker daemon."""
+        """Main execution loop for dedicated or hosted continuous worker daemon."""
         self.running = True
+        self.is_continuous = True
         logger.info(f"LogCluster Worker {self.worker_id} started on {self.hostname} (PID: {self.pid}). Listening for jobs...")
-        
-        last_heartbeat_time = 0
-        last_recovery_time = 0
 
-        while self.running:
-            current_time = time.time()
+        last_heartbeat_time = 0.0
+        last_recovery_time = 0.0
 
-            # 1. Heartbeat every 5 seconds
-            if current_time - last_heartbeat_time >= 5.0:
-                self.register_heartbeat()
-                last_heartbeat_time = current_time
+        try:
+            while self.running:
+                current_time = time.time()
 
-            # 2. Recover dead worker leases every 15 seconds
-            if current_time - last_recovery_time >= 15.0:
-                self.recover_expired_leases()
-                last_recovery_time = current_time
+                # 1. Heartbeat every 5 seconds
+                if current_time - last_heartbeat_time >= 5.0:
+                    self.register_heartbeat()
+                    last_heartbeat_time = current_time
 
-            # 3. Acquire and execute next job
-            job = self.acquire_next_job()
-            if job:
-                self.execute_job(job.id)
-            else:
-                time.sleep(self.poll_interval)
+                # 2. Recover dead worker leases every 15 seconds
+                if current_time - last_recovery_time >= 15.0:
+                    self.recover_expired_leases()
+                    last_recovery_time = current_time
 
-        # Graceful exit
-        logger.info(f"Worker {self.worker_id} stopped cleanly.")
+                if not self.running:
+                    break
+
+                # 3. Acquire and execute next queued durable job
+                job = self.acquire_next_job()
+                if job:
+                    self.execute_job(job.id)
+                else:
+                    self._stop_event.wait(self.poll_interval)
+        finally:
+            self._running = False
+            self._stop_event.set()
+            self.is_continuous = False
+            self.register_heartbeat(status_override="STOPPED")
+            logger.info(f"Worker {self.worker_id} stopped cleanly.")
 
     def run_single_job(self, job_id: str):
-        """Executes a single specific job (used in synchronous or test modes)."""
-        self.register_heartbeat()
-        self.execute_job(job_id)
+        """Executes a single specific job atomically (one-shot fallback; does not register a continuous heartbeat)."""
+        if self.acquire_specific_job(job_id):
+            self.execute_job(job_id)
+
 
 def main():
-    worker = LogClusterWorker()
+    worker = LogClusterWorker(register_signals=True)
     worker.run_loop()
+
 
 if __name__ == "__main__":
     main()

@@ -1,7 +1,7 @@
 """
-LogCluster V6.0.0 — System Runtime Information & Diagnostics Endpoint
-Phase 34.4 & Phase 34.9 Compliance: Exposes live runtime information, component health,
-authoritative release versions, and on-demand diagnostics.
+LogCluster — System Runtime Information & Truthful Diagnostics Endpoint
+Exposes live runtime information, migration readiness, queue telemetry,
+worker availability, and on-demand diagnostics without leaking secrets.
 """
 import os
 import sys
@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 from app.db.session import get_db
+from app.db.migrations import get_current_revision
 from app.core.config import settings
 from app.core.release import get_release_manifest
 from app.models.job import ProcessingJob, WorkerHeartbeat
@@ -24,45 +25,120 @@ router = APIRouter()
 _START_TIME = time.time()
 
 
+def _collect_queue_telemetry(db: Session) -> Dict[str, Any]:
+    now = datetime.utcnow()
+    queued_count = db.query(ProcessingJob).filter(ProcessingJob.status == "QUEUED").count()
+    running_count = db.query(ProcessingJob).filter(ProcessingJob.status == "RUNNING").count()
+    failed_count = db.query(ProcessingJob).filter(ProcessingJob.status == "FAILED").count()
+    completed_count = db.query(ProcessingJob).filter(ProcessingJob.status == "COMPLETED").count()
+
+    oldest_queued = (
+        db.query(ProcessingJob)
+        .filter(ProcessingJob.status == "QUEUED")
+        .order_by(ProcessingJob.started_at.asc())
+        .first()
+    )
+    oldest_queued_age_sec = (
+        round((now - oldest_queued.started_at).total_seconds(), 1)
+        if oldest_queued and oldest_queued.started_at
+        else 0.0
+    )
+
+    last_completed = (
+        db.query(ProcessingJob)
+        .filter(ProcessingJob.status == "COMPLETED", ProcessingJob.completed_at.isnot(None))
+        .order_by(ProcessingJob.completed_at.desc())
+        .first()
+    )
+
+    return {
+        "queued_jobs": queued_count,
+        "running_jobs": running_count,
+        "failed_jobs": failed_count,
+        "completed_jobs": completed_count,
+        "oldest_queued_job_age_seconds": oldest_queued_age_sec,
+        "last_successful_completion": (
+            last_completed.completed_at.isoformat() + "Z"
+            if last_completed and last_completed.completed_at
+            else None
+        ),
+    }
+
+
 @router.get("/info", response_model=Dict[str, Any])
 def get_system_info(db: Session = Depends(get_db)):
     """
     Authoritative runtime information endpoint for Frontend-Backend handshake.
-    Exposes component release versions, schema revisions, active capabilities, and worker state.
+    Reports truthful worker availability, migration readiness, and queue telemetry.
     """
     manifest = get_release_manifest()
     uptime_sec = round(time.time() - _START_TIME, 1)
+    hosted = os.getenv("LOGCLUSTER_HOSTED_WORKER") == "1"
 
-    # 1. Database check & schema revision
+    # 1. Database connectivity & dynamic schema revision
     db_ok = True
     db_dialect = "sqlite"
+    actual_revision = "uninitialized"
+    migration_ready = False
     try:
         db.execute(text("SELECT 1"))
         if db.bind:
             db_dialect = db.bind.dialect.name
+        actual_revision = db.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).scalar() or "uninitialized"
+        migration_ready = actual_revision == manifest["database_schema_revision"]
     except Exception:
         db_ok = False
 
-    # 2. Worker heartbeat
-    cutoff = datetime.utcnow() - timedelta(seconds=30)
+    # 2. Worker heartbeat & identity
+    cutoff = datetime.utcnow() - timedelta(seconds=25)
     worker_online = False
-    worker_detail = "embedded_worker"
+    worker_id = None
+    last_hb_iso = None
+    worker_mode = "hosted_worker" if hosted else "local_fallback"
     try:
-        hb = db.query(WorkerHeartbeat).filter(WorkerHeartbeat.last_heartbeat >= cutoff).first()
+        hb = (
+            db.query(WorkerHeartbeat)
+            .filter(WorkerHeartbeat.status == "ACTIVE", WorkerHeartbeat.last_heartbeat >= cutoff)
+            .order_by(WorkerHeartbeat.last_heartbeat.desc())
+            .first()
+        )
         if hb:
             worker_online = True
-            worker_detail = f"standalone_worker (PID {hb.pid})"
+            worker_id = hb.worker_id
+            last_hb_iso = hb.last_heartbeat.isoformat() + "Z" if hb.last_heartbeat else None
+            worker_mode = f"{'hosted_worker' if hosted else 'standalone_worker'} (PID {hb.pid})"
     except Exception:
         pass
 
-    # 3. Active jobs count
-    active_jobs = 0
+    # 3. Queue telemetry
+    queue_stats = {
+        "queued_jobs": 0,
+        "running_jobs": 0,
+        "failed_jobs": 0,
+        "completed_jobs": 0,
+        "oldest_queued_job_age_seconds": 0.0,
+        "last_successful_completion": None,
+    }
     try:
-        active_jobs = db.query(ProcessingJob).filter(ProcessingJob.status.in_(["QUEUED", "RUNNING"])).count()
+        queue_stats = _collect_queue_telemetry(db)
     except Exception:
         pass
 
-    overall_status = "HEALTHY" if (db_ok and (worker_online or True)) else "DEGRADED"
+    # 4. Truthful overall status: hosted mode MUST have an online worker and ready migrations
+    if not db_ok or not migration_ready:
+        overall_status = "DEGRADED"
+    elif hosted and not worker_online:
+        overall_status = "DEGRADED"
+    elif queue_stats["oldest_queued_job_age_seconds"] > 120 and not worker_online:
+        overall_status = "DEGRADED"
+    else:
+        overall_status = "HEALTHY"
+
+    rss_mb = None
+    try:
+        rss_mb = round(psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024), 2)
+    except Exception:
+        pass
 
     return {
         "application_name": manifest["application_name"],
@@ -77,7 +153,8 @@ def get_system_info(db: Session = Depends(get_db)):
         "frontend_version": manifest["frontend_version"],
         "ml_engine_version": manifest["ml_engine_version"],
         "worker_version": manifest["worker_version"],
-        "database_schema_revision": manifest["database_schema_revision"],
+        "database_schema_revision": actual_revision,
+        "expected_schema_revision": manifest["database_schema_revision"],
         "supported_capabilities": manifest["supported_capabilities"],
         "status": overall_status,
         "uptime_seconds": uptime_sec,
@@ -85,41 +162,51 @@ def get_system_info(db: Session = Depends(get_db)):
             "python_version": sys.version.split()[0],
             "database_connected": db_ok,
             "database_dialect": db_dialect,
-            "worker_status": "ONLINE" if worker_online else "FALLBACK",
-            "worker_mode": worker_detail,
-            "active_background_jobs": active_jobs,
-            "process_id": os.getpid()
-        }
+            "migration_ready": migration_ready,
+            "hosted_worker_mode": hosted,
+            "worker_status": "ONLINE" if worker_online else ("OFFLINE" if hosted else "LOCAL_FALLBACK"),
+            "worker_mode": worker_mode,
+            "worker_identity": worker_id,
+            "last_worker_heartbeat": last_hb_iso,
+            "active_background_jobs": queue_stats["queued_jobs"] + queue_stats["running_jobs"],
+            "queue_health": queue_stats,
+            "memory_rss_mb": rss_mb,
+            "process_id": os.getpid(),
+        },
     }
 
 
 @router.post("/diagnostics/run")
 def run_system_diagnostics(db: Session = Depends(get_db)):
     """
-    Executes a real on-demand diagnostic probe across all platform subsystems.
+    Executes an on-demand diagnostic probe across database, migrations, storage,
+    ML execution readiness, worker availability, and memory usage.
     """
     manifest = get_release_manifest()
+    hosted = os.getenv("LOGCLUSTER_HOSTED_WORKER") == "1"
     results: List[Dict[str, Any]] = []
 
-    # Check 1: Database Latency & WAL mode
+    # Check 1: Database Latency & Migration Revision
     db_start = time.perf_counter()
     try:
         db.execute(text("SELECT 1"))
+        actual_rev = db.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).scalar() or "uninitialized"
         db_lat = round((time.perf_counter() - db_start) * 1000.0, 2)
+        rev_ok = actual_rev == manifest["database_schema_revision"]
         results.append({
             "subsystem": "Database Storage",
-            "component": "SQLite WAL Engine",
-            "status": "HEALTHY",
-            "metric": f"{db_lat} ms query latency",
-            "details": f"Connected to {settings.DATABASE_URL}"
+            "component": "SQLite WAL Engine & Migrations",
+            "status": "HEALTHY" if rev_ok else "DEGRADED",
+            "metric": f"{db_lat} ms query latency (rev: {actual_rev})",
+            "details": "Schema synchronized" if rev_ok else f"Expected revision {manifest['database_schema_revision']}, got {actual_rev}",
         })
-    except Exception as e:
+    except Exception:
         results.append({
             "subsystem": "Database Storage",
             "component": "SQLite Engine",
             "status": "OFFLINE",
             "metric": "Query Failed",
-            "details": str(e)
+            "details": "Database connectivity check failed.",
         })
 
     # Check 2: Storage Directory Writeability
@@ -131,18 +218,18 @@ def run_system_diagnostics(db: Session = Depends(get_db)):
             os.remove(test_path)
         results.append({
             "subsystem": "File Storage",
-            "component": "Dataset Directory",
+            "component": "Dataset Storage Volume",
             "status": "HEALTHY",
             "metric": "Read/Write Verified",
-            "details": str(settings.DATA_DIR)
+            "details": "Local application storage writable",
         })
-    except Exception as e:
+    except Exception:
         results.append({
             "subsystem": "File Storage",
-            "component": "Dataset Directory",
+            "component": "Dataset Storage Volume",
             "status": "DEGRADED",
             "metric": "Write Restricted",
-            "details": str(e)
+            "details": "Storage write probe failed.",
         })
 
     # Check 3: ML Engine & Scikit-Learn Runtime
@@ -156,73 +243,95 @@ def run_system_diagnostics(db: Session = Depends(get_db)):
             "component": "Unsupervised Clustering & Anomaly Engine",
             "status": "HEALTHY",
             "metric": f"{len(km.labels_)} vectors clustered",
-            "details": f"Engine Version {manifest['ml_engine_version']}"
+            "details": f"Engine Version {manifest['ml_engine_version']}",
         })
-    except Exception as e:
+    except Exception:
         results.append({
             "subsystem": "Machine Learning",
             "component": "Unsupervised Engine",
             "status": "DEGRADED",
             "metric": "ML Initialization Warning",
-            "details": str(e)
+            "details": "Scikit-learn runtime probe failed.",
         })
 
-    # Check 4: Background Worker Heartbeat
-    cutoff = datetime.utcnow() - timedelta(seconds=30)
+    # Check 4: Background Worker Availability & Queue Health
+    cutoff = datetime.utcnow() - timedelta(seconds=25)
     try:
-        hb = db.query(WorkerHeartbeat).filter(WorkerHeartbeat.last_heartbeat >= cutoff).first()
+        hb = (
+            db.query(WorkerHeartbeat)
+            .filter(WorkerHeartbeat.status == "ACTIVE", WorkerHeartbeat.last_heartbeat >= cutoff)
+            .order_by(WorkerHeartbeat.last_heartbeat.desc())
+            .first()
+        )
+        queue_stats = _collect_queue_telemetry(db)
         if hb:
             results.append({
                 "subsystem": "Background Processing",
-                "component": "Dedicated Worker Process",
+                "component": "Hosted Worker Queue Consumer" if hosted else "Standalone Worker Queue Consumer",
                 "status": "HEALTHY",
-                "metric": f"Heartbeat < 30s (PID {hb.pid})",
-                "details": f"Worker Host: {hb.hostname}"
+                "metric": f"Heartbeat active (PID {hb.pid}) | Completed: {queue_stats['completed_jobs']}",
+                "details": f"Queued: {queue_stats['queued_jobs']}, Running: {queue_stats['running_jobs']}, Failed: {queue_stats['failed_jobs']}",
             })
         else:
             results.append({
                 "subsystem": "Background Processing",
-                "component": "Embedded Worker Thread",
-                "status": "HEALTHY",
-                "metric": "In-Process Fallback Active",
-                "details": "Jobs execute asynchronously via local thread pool"
+                "component": "Hosted Worker" if hosted else "Local Fallback Executor",
+                "status": "DEGRADED" if hosted else "HEALTHY",
+                "metric": "Worker offline (no active heartbeat)" if hosted else "Local one-shot fallback active",
+                "details": (
+                    f"Hosted worker is required when LOGCLUSTER_HOSTED_WORKER=1. Queued: {queue_stats['queued_jobs']}"
+                    if hosted
+                    else f"Standalone daemon not active; tasks execute via local fallback. Completed: {queue_stats['completed_jobs']}"
+                ),
             })
-    except Exception as e:
+    except Exception:
         results.append({
             "subsystem": "Background Processing",
             "component": "Job Worker",
             "status": "DEGRADED",
             "metric": "Status Query Error",
-            "details": str(e)
+            "details": "Failed to inspect worker queue health.",
         })
 
     # Check 5: Memory & Resource Allocation
     try:
-        mem = psutil.virtual_memory()
+        proc = psutil.Process(os.getpid())
+        mem_mb = round(proc.memory_info().rss / (1024 * 1024), 2)
         results.append({
-            "subsystem": "Host Resources",
-            "component": "RAM & CPU Profiling",
-            "status": "HEALTHY" if mem.percent < 90 else "DEGRADED",
-            "metric": f"{mem.percent}% RAM utilized",
-            "details": f"{round(mem.available / (1024**3), 2)} GB available"
+            "subsystem": "Compute Resources",
+            "component": "Memory Utilization",
+            "status": "HEALTHY" if mem_mb < 450 else "DEGRADED",
+            "metric": f"{mem_mb} MB Resident RSS",
+            "details": f"Python {sys.version.split()[0]} Runtime",
         })
     except Exception:
-        results.append({
-            "subsystem": "Host Resources",
-            "component": "Resource Monitor",
-            "status": "HEALTHY",
-            "metric": "Nominal",
-            "details": "Process active"
-        })
+        pass
 
-    overall = "HEALTHY" if all(r["status"] == "HEALTHY" for r in results) else "DEGRADED"
+    overall = "HEALTHY"
+    if any(r["status"] == "OFFLINE" for r in results):
+        overall = "OFFLINE"
+    elif any(r["status"] == "DEGRADED" for r in results):
+        overall = "DEGRADED"
+
+    # Backward-compatible probes mapping expected by UI/tests
+    probes = {
+        "database": {"status": results[0]["status"]},
+        "storage": {"status": results[1]["status"], "writeable": results[1]["status"] == "HEALTHY"},
+        "ml_engine": {"status": results[2]["status"]},
+        "worker": {
+            "status": results[3]["status"],
+            "active_jobs": db.query(ProcessingJob).filter(ProcessingJob.status.in_(["QUEUED", "RUNNING"])).count(),
+        },
+    }
 
     return {
-        "timestamp": datetime.utcnow().isoformat() + "Z",
-        "overall_status": overall,
         "release_version": manifest["release_version"],
         "build_id": manifest["build_id"],
+        "system_status": overall,
+        "overall_status": overall,
         "checks_total": len(results),
-        "checks_healthy": sum(1 for r in results if r["status"] == "HEALTHY"),
-        "diagnostics": results
+        "timestamp": datetime.utcnow().isoformat() + "Z",
+        "probes": probes,
+        "diagnostics": results,
+        "checks": results,
     }

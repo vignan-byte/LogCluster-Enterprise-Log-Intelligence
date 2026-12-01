@@ -25,6 +25,7 @@ models/*
 
 # Required automated test fixtures
 !backend/tests/fixtures/*.log
+!data/samples/regression_500.log
 
 # Local backups and temporary files
 *.bak

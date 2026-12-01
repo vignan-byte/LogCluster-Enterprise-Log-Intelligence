@@ -16,11 +16,11 @@ def test_system_info_version_synchronization():
     assert res.status_code == 200
     data = res.json()
     assert data["application_name"] == "LogCluster"
-    assert data["release_version"] == "6.0.0"
-    assert data["backend_version"] == "6.0.0"
-    assert data["frontend_version"] == "6.0.0"
-    assert data["database_schema_revision"] == "0005_v6_baseline_isolation"
-    assert data["build_id"].startswith("LC-V6-")
+    assert data["release_version"] == "6.1.0"
+    assert data["backend_version"] == "6.1.0"
+    assert data["frontend_version"] == "6.1.0"
+    assert data["database_schema_revision"] == "0005_v6_reliability_and_isolation"
+    assert data["build_id"].startswith("LC-V6")
     assert "unsupervised_clustering" in data["supported_capabilities"]
     assert "nexus_commerce_storefront" in data["supported_capabilities"]
     assert data["runtime"]["database_connected"] is True
@@ -32,7 +32,7 @@ def test_system_diagnostics_probe():
     assert res.status_code == 200
     data = res.json()
     assert data["overall_status"] in ["HEALTHY", "DEGRADED"]
-    assert data["release_version"] == "6.0.0"
+    assert data["release_version"] == "6.1.0"
     assert data["checks_total"] >= 4
     subsystems = [c["subsystem"] for c in data["diagnostics"]]
     assert "Database Storage" in subsystems

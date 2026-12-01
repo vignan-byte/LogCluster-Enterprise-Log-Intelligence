@@ -137,7 +137,10 @@ class DatasetService:
                         db.bulk_save_objects(records_batch)
                         db.commit()
                         records_batch.clear()
-            
+                        if progress_callback:
+                            pct = min(85, 15 + int((total_lines / max(total_lines + batch_size, 1)) * 70))
+                            progress_callback(pct, f"Persisted {total_lines} parsed log records")
+
             if records_batch:
                 db.bulk_save_objects(records_batch)
                 db.commit()
@@ -154,6 +157,11 @@ class DatasetService:
             })
             db.commit()
             db.refresh(dataset)
+            if progress_callback:
+                try:
+                    progress_callback(100, "Dataset ingestion completed")
+                except Exception:
+                    pass
             return dataset
 
         except Exception as e:

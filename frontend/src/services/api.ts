@@ -130,9 +130,13 @@ export const api = {
       sample_limit?: number;
       max_features?: number;
       random_state?: number;
-    }
-  ): Promise<ClusteringResult> {
-    const res = await fetch(`${API_BASE}/clustering/${datasetId}/run`, {
+    },
+    background: boolean = false
+  ): Promise<any> {
+    const url = background
+      ? `${API_BASE}/clustering/${datasetId}/run?background=true`
+      : `${API_BASE}/clustering/${datasetId}/run`;
+    const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
@@ -165,9 +169,13 @@ export const api = {
       feature_type?: string;
       max_features?: number;
       random_state?: number;
-    }
-  ): Promise<AnomalyDetectionResult> {
-    const res = await fetch(`${API_BASE}/anomalies/${datasetId}/run`, {
+    },
+    background: boolean = false
+  ): Promise<any> {
+    const url = background
+      ? `${API_BASE}/anomalies/${datasetId}/run?background=true`
+      : `${API_BASE}/anomalies/${datasetId}/run`;
+    const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
@@ -188,9 +196,13 @@ export const api = {
       perplexity?: number;
       sample_limit?: number;
       random_state?: number;
-    }
-  ): Promise<VisualizationResult> {
-    const res = await fetch(`${API_BASE}/visualizations/${datasetId}/run`, {
+    },
+    background: boolean = false
+  ): Promise<any> {
+    const url = background
+      ? `${API_BASE}/visualizations/${datasetId}/run?background=true`
+      : `${API_BASE}/visualizations/${datasetId}/run`;
+    const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
@@ -287,6 +299,13 @@ export const api = {
 
   async cancelJob(jobId: string): Promise<any> {
     const res = await fetch(`${API_BASE}/jobs/${jobId}/cancel`, {
+      method: 'POST'
+    });
+    return handleResponse(res);
+  },
+
+  async retryJob(jobId: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/jobs/${jobId}/retry`, {
       method: 'POST'
     });
     return handleResponse(res);

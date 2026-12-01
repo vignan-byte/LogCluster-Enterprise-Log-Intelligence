@@ -108,8 +108,10 @@ class MLService:
             progress_callback(10, "Loading dataset log records")
         records = cls._get_log_records(db, dataset_id)
         dataset_fingerprint = cls.get_dataset_fingerprint(records)
+        # End implicit read transaction cleanly before ML computation & progress writes
+        db.rollback()
 
-        # 1. Feature extraction
+        # 1. Feature extraction (pure computation, zero DB locks held)
         if progress_callback:
             progress_callback(25, f"Extracting {req.feature_type} features (max {req.max_features})")
         X, feature_names = cls._extract_features(
@@ -118,7 +120,7 @@ class MLService:
             max_features=req.max_features
         )
 
-        # 2. Select algorithm & fit
+        # 2. Select algorithm & fit (pure computation, zero DB locks held)
         algo = req.algorithm.lower()
         stability_score = None
         dendrogram_data = None
@@ -135,9 +137,9 @@ class MLService:
                 random_state=req.random_state
             )
             res = clusterer.fit_predict(X, records, feature_names)
-            # Evaluate stability if small enough
-            if X.shape[0] <= 5000:
-                stab = KMeansClusterer.evaluate_cluster_stability(X, n_clusters=req.n_clusters)
+            # Evaluate stability if sample count supports it
+            if 2 <= X.shape[0] <= 5000 and res.get("n_clusters", 0) >= 2:
+                stab = KMeansClusterer.evaluate_cluster_stability(X, n_clusters=res["n_clusters"])
                 stability_score = stab.get("mean_stability_score")
         elif algo == "kmedoids":
             clusterer = KMedoidsClusterer(
@@ -165,15 +167,12 @@ class MLService:
         else:
             raise ValueError(f"Unsupported clustering algorithm: {algo}")
 
+        # 3. Validate cancellation/fencing and report progress BEFORE starting write transaction
         if progress_callback:
-            progress_callback(80, "Deactivating previous experiments and computing metrics")
+            progress_callback(85, "Persisting cluster assignments and updating active view")
 
-        # 3. Deactivate previous active clustering experiments for this dataset
-        db.query(MLExperiment)\
-            .filter(MLExperiment.dataset_id == dataset_id, MLExperiment.task_type == "CLUSTERING")\
-            .update({MLExperiment.is_active: False})
-
-        # 4. Save new MLExperiment
+        # 4. Atomic persistence transaction (NO progress_callback inside write lock!)
+        exp_id = str(uuid.uuid4())
         metrics_dict = {
             "silhouette_score": res.get("silhouette_score"),
             "davies_bouldin_index": res.get("davies_bouldin_index"),
@@ -182,39 +181,15 @@ class MLService:
             "n_clusters": res.get("n_clusters"),
             "noise_count": res.get("noise_count"),
             "noise_percentage": res.get("noise_percentage"),
-            "sampling_ratio": res.get("sampling_ratio", 1.0)
+            "sampling_ratio": res.get("sampling_ratio", 1.0),
+            "cluster_summaries": res.get("cluster_summaries", [])
         }
-        exp_id = str(uuid.uuid4())
-        experiment = MLExperiment(
-            id=exp_id,
-            dataset_id=dataset_id,
-            task_type="CLUSTERING",
-            algorithm=algo.upper(),
-            parameters=json.dumps(req.model_dump()),
-            metrics=json.dumps(metrics_dict),
-            execution_time_ms=res.get("execution_time_ms", 0.0),
-            sample_size=len(records),
-            evaluated_samples=res.get("evaluated_samples", len(records)),
-            is_approximate=res.get("is_approximate", False),
-            sampling_ratio=res.get("sampling_ratio", 1.0),
-            feature_type=req.feature_type,
-            dataset_fingerprint=dataset_fingerprint,
-            is_active=True,
-            status="COMPLETED",
-            summary_text=f"Discovered {res.get('n_clusters')} clusters ({res.get('evaluated_samples', len(records))}/{len(records)} evaluated, {res.get('noise_percentage')}% noise)."
-        )
-        db.add(experiment)
-        db.flush()
-
-        if progress_callback:
-            progress_callback(92, "Persisting cluster assignments and updating active view")
-
-        # 5. Save versioned ClusterAssignment records and update active cached pointers on LogRecord
         labels = res.get("labels", [])
         statuses = res.get("assignment_statuses", [])
         is_approx_flags = res.get("is_approximate_flags", [])
 
         assignments_to_insert = []
+        record_updates = []
         for idx, rec in enumerate(records):
             lbl = labels[idx] if idx < len(labels) else None
             status = statuses[idx] if idx < len(statuses) else "ASSIGNED"
@@ -235,15 +210,53 @@ class MLService:
                 assignment_status=status,
                 is_approximate=approx
             ))
+            record_updates.append({
+                "id": rec.id,
+                "cluster_id": c_id,
+                "cluster_algorithm": algo
+            })
 
-            rec.cluster_id = c_id
-            rec.cluster_algorithm = algo
+        try:
+            db.query(MLExperiment)\
+                .filter(MLExperiment.dataset_id == dataset_id, MLExperiment.task_type == "CLUSTERING")\
+                .update({MLExperiment.is_active: False})
 
-        db.bulk_save_objects(assignments_to_insert)
-        db.commit()
+            experiment = MLExperiment(
+                id=exp_id,
+                dataset_id=dataset_id,
+                task_type="CLUSTERING",
+                algorithm=algo.upper(),
+                parameters=json.dumps(req.model_dump()),
+                metrics=json.dumps(metrics_dict),
+                execution_time_ms=res.get("execution_time_ms", 0.0),
+                sample_size=len(records),
+                evaluated_samples=res.get("evaluated_samples", len(records)),
+                is_approximate=res.get("is_approximate", False),
+                sampling_ratio=res.get("sampling_ratio", 1.0),
+                feature_type=req.feature_type,
+                dataset_fingerprint=dataset_fingerprint,
+                is_active=True,
+                status="COMPLETED",
+                summary_text=f"Discovered {res.get('n_clusters')} clusters ({res.get('evaluated_samples', len(records))}/{len(records)} evaluated, {res.get('noise_percentage')}% noise)."
+            )
+            db.add(experiment)
+            db.flush()
+            db.bulk_save_objects(assignments_to_insert)
+            db.bulk_update_mappings(LogRecord, record_updates)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
 
+        # 5. Post-commit progress notification (non-fatal after durable commit)
         if progress_callback:
-            progress_callback(100, "Clustering completed")
+            try:
+                progress_callback(100, "Clustering completed")
+            except Exception as cb_err:
+                import logging
+                logging.getLogger("app.services.ml_service").warning(
+                    f"Post-commit clustering progress callback failed for dataset {dataset_id}: {cb_err}"
+                )
 
         return ClusteringResponse(
             dataset_id=dataset_id,
@@ -278,6 +291,7 @@ class MLService:
             progress_callback(10, "Loading log records for anomaly analysis")
         records = cls._get_log_records(db, dataset_id)
         dataset_fingerprint = cls.get_dataset_fingerprint(records)
+        db.rollback()
 
         if progress_callback:
             progress_callback(25, f"Vectorizing logs with {req.feature_type}")
@@ -309,52 +323,27 @@ class MLService:
         if progress_callback:
             progress_callback(75, "Enriching anomaly contexts and explanations")
 
-        # Contextual attribution
+        # Contextual attribution (pure in-memory computation)
         enriched = LogContextAnalyzer.enrich_anomalies(
             records,
             res["anomaly_scores"],
             res["is_anomaly"]
         )
 
-        # Deactivate previous active anomaly experiments
-        db.query(MLExperiment)\
-            .filter(MLExperiment.dataset_id == dataset_id, MLExperiment.task_type == "ANOMALY")\
-            .update({MLExperiment.is_active: False})
+        # Report persistence phase and check cancellation/fencing BEFORE opening write transaction
+        if progress_callback:
+            progress_callback(90, "Persisting anomaly results")
 
-        # Save MLExperiment
+        exp_id = str(uuid.uuid4())
         metrics_dict = {
             "total_events": res["total_events"],
             "anomalies_detected": res["anomalies_detected"],
             "anomaly_percentage": res["anomaly_percentage"],
             "score_threshold": res["score_threshold"]
         }
-        exp_id = str(uuid.uuid4())
-        experiment = MLExperiment(
-            id=exp_id,
-            dataset_id=dataset_id,
-            task_type="ANOMALY",
-            algorithm=algo.upper(),
-            parameters=json.dumps(req.model_dump()),
-            metrics=json.dumps(metrics_dict),
-            execution_time_ms=res.get("execution_time_ms", 0.0),
-            sample_size=len(records),
-            evaluated_samples=len(records),
-            is_approximate=False,
-            sampling_ratio=1.0,
-            feature_type=req.feature_type,
-            dataset_fingerprint=dataset_fingerprint,
-            is_active=True,
-            status="COMPLETED",
-            summary_text=f"Detected {res['anomalies_detected']} anomalies ({res['anomaly_percentage']}%) at threshold {res['score_threshold']}."
-        )
-        db.add(experiment)
-        db.flush()
 
-        if progress_callback:
-            progress_callback(90, "Persisting anomaly results")
-
-        # Save versioned AnomalyResult records and update active pointers
         anomalies_to_insert = []
+        record_updates = []
         for i, rec in enumerate(records):
             item = enriched[i] if i < len(enriched) else {
                 "anomaly_score": 0.0,
@@ -374,17 +363,54 @@ class MLService:
                 outlier_type=item["outlier_type"],
                 explanation=expl
             ))
+            record_updates.append({
+                "id": rec.id,
+                "anomaly_score": item["anomaly_score"],
+                "is_anomaly": item["is_anomaly"],
+                "anomaly_algorithm": algo,
+                "outlier_type": item["outlier_type"]
+            })
 
-            rec.anomaly_score = item["anomaly_score"]
-            rec.is_anomaly = item["is_anomaly"]
-            rec.anomaly_algorithm = algo
-            rec.outlier_type = item["outlier_type"]
+        try:
+            db.query(MLExperiment)\
+                .filter(MLExperiment.dataset_id == dataset_id, MLExperiment.task_type == "ANOMALY")\
+                .update({MLExperiment.is_active: False})
 
-        db.bulk_save_objects(anomalies_to_insert)
-        db.commit()
+            experiment = MLExperiment(
+                id=exp_id,
+                dataset_id=dataset_id,
+                task_type="ANOMALY",
+                algorithm=algo.upper(),
+                parameters=json.dumps(req.model_dump()),
+                metrics=json.dumps(metrics_dict),
+                execution_time_ms=res.get("execution_time_ms", 0.0),
+                sample_size=len(records),
+                evaluated_samples=len(records),
+                is_approximate=False,
+                sampling_ratio=1.0,
+                feature_type=req.feature_type,
+                dataset_fingerprint=dataset_fingerprint,
+                is_active=True,
+                status="COMPLETED",
+                summary_text=f"Detected {res['anomalies_detected']} anomalies ({res['anomaly_percentage']}%) at threshold {res['score_threshold']}."
+            )
+            db.add(experiment)
+            db.flush()
+            db.bulk_save_objects(anomalies_to_insert)
+            db.bulk_update_mappings(LogRecord, record_updates)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
 
         if progress_callback:
-            progress_callback(100, "Anomaly detection completed")
+            try:
+                progress_callback(100, "Anomaly detection completed")
+            except Exception as cb_err:
+                import logging
+                logging.getLogger("app.services.ml_service").warning(
+                    f"Post-commit anomaly progress callback failed for dataset {dataset_id}: {cb_err}"
+                )
 
         return AnomalyDetectionResponse(
             dataset_id=dataset_id,
@@ -412,6 +438,7 @@ class MLService:
             progress_callback(10, "Fetching log records for projection")
         records = cls._get_log_records(db, dataset_id)
         dataset_fingerprint = cls.get_dataset_fingerprint(records)
+        db.rollback()
 
         if progress_callback:
             progress_callback(25, "Building vector space representation")
@@ -447,45 +474,14 @@ class MLService:
         else:
             raise ValueError(f"Unsupported reduction method: {method}")
 
+        # Report progress & validate cancellation/fencing BEFORE opening write transaction
         if progress_callback:
-            progress_callback(80, "Deactivating previous projection experiments")
+            progress_callback(90, "Persisting 2D projection coordinates")
 
-        # Deactivate previous active reduction experiments
-        db.query(MLExperiment)\
-            .filter(MLExperiment.dataset_id == dataset_id, MLExperiment.task_type == "REDUCTION")\
-            .update({MLExperiment.is_active: False})
-
-        # Save MLExperiment
         exp_id = str(uuid.uuid4())
-        experiment = MLExperiment(
-            id=exp_id,
-            dataset_id=dataset_id,
-            task_type="REDUCTION",
-            algorithm=method.upper(),
-            parameters=json.dumps(req.model_dump()),
-            metrics=json.dumps({
-                "explained_variance_ratio": res.get("explained_variance_ratio"),
-                "total_variance_explained": res.get("total_variance_explained")
-            }),
-            execution_time_ms=res.get("execution_time_ms", 0.0),
-            sample_size=len(records),
-            evaluated_samples=len(res["points"]),
-            is_approximate=len(res["points"]) < len(records),
-            sampling_ratio=round(len(res["points"]) / len(records), 4) if len(records) > 0 else 1.0,
-            dataset_fingerprint=dataset_fingerprint,
-            is_active=True,
-            status="COMPLETED",
-            summary_text=f"Projected {len(res['points'])} points via {method.upper()} in {res['execution_time_ms']}ms."
-        )
-        db.add(experiment)
-        db.flush()
-
-        if progress_callback:
-            progress_callback(92, "Persisting 2D projection coordinates")
-
-        # Save versioned ProjectionResult records and update active pointers
         point_map = {p["id"]: (p["x"], p["y"]) for p in res["points"]}
         projections_to_insert = []
+        record_updates = []
         for rec in records:
             if rec.id in point_map:
                 x_val, y_val = point_map[rec.id]
@@ -498,15 +494,55 @@ class MLService:
                     y=y_val,
                     reduction_method=method
                 ))
-                rec.coord_x = x_val
-                rec.coord_y = y_val
-                rec.reduction_method = method
+                record_updates.append({
+                    "id": rec.id,
+                    "coord_x": x_val,
+                    "coord_y": y_val,
+                    "reduction_method": method
+                })
 
-        db.bulk_save_objects(projections_to_insert)
-        db.commit()
+        try:
+            db.query(MLExperiment)\
+                .filter(MLExperiment.dataset_id == dataset_id, MLExperiment.task_type == "REDUCTION")\
+                .update({MLExperiment.is_active: False})
+
+            experiment = MLExperiment(
+                id=exp_id,
+                dataset_id=dataset_id,
+                task_type="REDUCTION",
+                algorithm=method.upper(),
+                parameters=json.dumps(req.model_dump()),
+                metrics=json.dumps({
+                    "explained_variance_ratio": res.get("explained_variance_ratio"),
+                    "total_variance_explained": res.get("total_variance_explained")
+                }),
+                execution_time_ms=res.get("execution_time_ms", 0.0),
+                sample_size=len(records),
+                evaluated_samples=len(res["points"]),
+                is_approximate=len(res["points"]) < len(records),
+                sampling_ratio=round(len(res["points"]) / len(records), 4) if len(records) > 0 else 1.0,
+                dataset_fingerprint=dataset_fingerprint,
+                is_active=True,
+                status="COMPLETED",
+                summary_text=f"Projected {len(res['points'])} points via {method.upper()} in {res['execution_time_ms']}ms."
+            )
+            db.add(experiment)
+            db.flush()
+            db.bulk_save_objects(projections_to_insert)
+            db.bulk_update_mappings(LogRecord, record_updates)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
 
         if progress_callback:
-            progress_callback(100, "Visualization projection completed")
+            try:
+                progress_callback(100, "Visualization projection completed")
+            except Exception as cb_err:
+                import logging
+                logging.getLogger("app.services.ml_service").warning(
+                    f"Post-commit visualization progress callback failed for dataset {dataset_id}: {cb_err}"
+                )
 
         return VisualizationResponse(
             dataset_id=dataset_id,

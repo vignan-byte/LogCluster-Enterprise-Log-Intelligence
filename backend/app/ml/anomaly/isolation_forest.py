@@ -27,6 +27,9 @@ class IsolationForestDetector:
         log_records: List[Any]
     ) -> Dict[str, Any]:
         start_time = time.time()
+        n_samples = X.shape[0]
+        if n_samples == 0:
+            raise ValueError("Cannot run Isolation Forest on an empty dataset.")
         
         # Isolation Forest can take sparse matrices
         preds = self.model.fit_predict(X)  # -1: anomaly, 1: inlier

@@ -47,15 +47,61 @@ class KMeansClusterer:
     ) -> Dict[str, Any]:
         start_time = time.time()
         n_samples = X.shape[0]
+        if n_samples == 0:
+            raise ValueError("Cannot cluster an empty dataset.")
 
-        labels = self.model.fit_predict(X)
-        duration_ms = (time.time() - start_time) * 1000.0
+        # Determine number of distinct sparse feature vectors to prevent ConvergenceWarning
+        n_unique = n_samples
+        if sp.issparse(X) and n_samples <= 10000:
+            unique_sigs = set()
+            for i in range(n_samples):
+                row = X.getrow(i)
+                unique_sigs.add((tuple(row.indices.tolist()), tuple(np.round(row.data, 6).tolist())))
+            n_unique = len(unique_sigs)
+
+        effective_k = max(1, min(self.n_clusters, n_samples, n_unique))
+        notes_extra: List[str] = []
+        if effective_k < self.n_clusters:
+            notes_extra.append(
+                f"Adjusted n_clusters from {self.n_clusters} to {effective_k} "
+                f"({n_unique} distinct feature patterns across {n_samples} records)."
+            )
+
+        if effective_k == 1:
+            labels = np.zeros(n_samples, dtype=int)
+            centroids = np.asarray(X.mean(axis=0))
+            inertia_val = 0.0
+            n_iter_val = 0
+            duration_ms = (time.time() - start_time) * 1000.0
+        else:
+            if effective_k != self.n_clusters:
+                if self.use_minibatch:
+                    self.model = MiniBatchKMeans(
+                        n_clusters=effective_k,
+                        init="k-means++",
+                        batch_size=min(self.batch_size, n_samples),
+                        random_state=self.random_state,
+                        n_init=self.n_init,
+                    )
+                else:
+                    self.model = KMeans(
+                        n_clusters=effective_k,
+                        init="k-means++",
+                        n_init=self.n_init,
+                        max_iter=300,
+                        random_state=self.random_state,
+                    )
+
+            labels = self.model.fit_predict(X)
+            centroids = self.model.cluster_centers_
+            inertia_val = round(float(self.model.inertia_), 4)
+            n_iter_val = int(getattr(self.model, "n_iter_", 0))
+            duration_ms = (time.time() - start_time) * 1000.0
 
         eval_metrics = ClusteringMetricsEvaluator.evaluate(X, labels, metric="cosine")
-        centroids = self.model.cluster_centers_
         cluster_summaries = []
 
-        for k in range(self.n_clusters):
+        for k in range(effective_k):
             k_mask = (labels == k)
             k_indices = np.where(k_mask)[0]
             cluster_size = len(k_indices)
@@ -111,20 +157,20 @@ class KMeansClusterer:
             "algorithm": "minibatch_kmeans" if self.use_minibatch else "kmeans",
             "labels": labels.tolist(),
             "assignment_statuses": ["ASSIGNED"] * n_samples,
-            "n_clusters": self.n_clusters,
+            "n_clusters": effective_k,
             "evaluated_samples": n_samples,
             "total_samples": n_samples,
             "sampling_ratio": 1.0,
             "is_approximate": self.use_minibatch,
             "noise_count": 0,
             "noise_percentage": 0.0,
-            "inertia": round(float(self.model.inertia_), 4),
-            "iterations": int(getattr(self.model, "n_iter_", 0)),
+            "inertia": inertia_val,
+            "iterations": n_iter_val,
             "execution_time_ms": round(duration_ms, 2),
             "silhouette_score": eval_metrics.get("silhouette_score"),
             "davies_bouldin_index": eval_metrics.get("davies_bouldin_index"),
             "calinski_harabasz_index": eval_metrics.get("calinski_harabasz_index"),
-            "metrics_notes": "; ".join(eval_metrics.get("notes", [])),
+            "metrics_notes": "; ".join(notes_extra + eval_metrics.get("notes", [])),
             "cluster_summaries": cluster_summaries
         }
 

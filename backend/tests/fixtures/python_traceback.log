@@ -1,0 +1,10 @@
+2026-11-23 09:00:01 [uvicorn.access] INFO: 127.0.0.1:51234 - "GET /api/v1/health HTTP/1.1" 200 OK
+2026-11-23 09:00:02 [uvicorn.access] INFO: 127.0.0.1:51235 - "GET /api/v1/datasets HTTP/1.1" 200 OK
+2026-11-23 09:00:05 [app.services.ml] ERROR: Failed to compute dimensionality reduction
+Traceback (most recent call last):
+  File "/app/services/ml_service.py", line 452, in run_dimensionality_reduction
+    coords = reducer.fit_transform(X)
+  File "/app/ml/reduction/reducer.py", line 120, in fit_transform
+    raise ValueError("Input matrix contains NaN or Inf values.")
+ValueError: Input matrix contains NaN or Inf values.
+2026-11-23 09:00:06 [uvicorn.access] INFO: 127.0.0.1:51236 - "GET /api/v1/datasets/summary HTTP/1.1" 200 OK

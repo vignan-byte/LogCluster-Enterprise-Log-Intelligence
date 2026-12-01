@@ -1,0 +1,13 @@
+2026-11-23 08:30:00.123 [main] INFO  com.logcluster.gateway.Application - Starting GatewayApplication v4.0.0 using Java 17.0.2
+2026-11-23 08:30:01.456 [main] INFO  org.apache.catalina.core.StandardService - Starting service [Tomcat]
+2026-11-23 08:30:02.789 [http-nio-8080-exec-1] INFO  com.logcluster.gateway.AuthController - Received authentication request for user admin
+2026-11-23 08:30:05.101 [http-nio-8080-exec-2] ERROR com.logcluster.gateway.PipelineDispatcher - Exception processing event stream
+java.lang.NullPointerException: Cannot invoke "com.logcluster.model.Session.getToken()" because "session" is null
+	at com.logcluster.gateway.SecurityFilter.doFilter(SecurityFilter.java:84)
+	at org.apache.catalina.core.ApplicationFilterChain.internalDoFilter(ApplicationFilterChain.java:189)
+	at org.apache.catalina.core.ApplicationFilterChain.doFilter(ApplicationFilterChain.java:162)
+2026-11-23 08:30:06.200 [http-nio-8080-exec-3] FATAL com.logcluster.gateway.MemoryPool - Critical JVM memory depletion
+java.lang.OutOfMemoryError: Java heap space
+	at java.base/java.util.Arrays.copyOf(Arrays.java:3537)
+	at java.base/java.io.ByteArrayOutputStream.grow(ByteArrayOutputStream.java:115)
+	at com.logcluster.buffer.StreamBuffer.allocate(StreamBuffer.java:231)

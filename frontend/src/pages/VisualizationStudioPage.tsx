@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../services/api';
 import { VisualizationResult, VisualizationPoint } from '../types';
 import { ScatterPlot2D } from '../components/ScatterPlot2D';
+import { BackgroundJobBanner } from '../components/BackgroundJobBanner';
+import { BackgroundJobState, pollJobUntilTerminal } from '../utils/jobPoller';
 import { ScatterChart, Play, Settings2, Info, Eye } from 'lucide-react';
 
 interface VisualizationStudioPageProps {
@@ -13,6 +15,8 @@ export const VisualizationStudioPage: React.FC<VisualizationStudioPageProps> = (
   const [selectedPoint, setSelectedPoint] = useState<VisualizationPoint | null>(null);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [statusMsg, setStatusMsg] = useState<string>('');
+  const [activeJob, setActiveJob] = useState<BackgroundJobState | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
 
   // Form config
   const [method, setMethod] = useState<string>('svd');
@@ -30,30 +34,102 @@ export const VisualizationStudioPage: React.FC<VisualizationStudioPageProps> = (
   };
 
   useEffect(() => {
+    if (pollAbortRef.current) {
+      pollAbortRef.current.abort();
+      pollAbortRef.current = null;
+    }
+    setActiveJob(null);
+    setStatusMsg('');
+    setIsRunning(false);
     loadVisualization();
+    return () => {
+      if (pollAbortRef.current) {
+        pollAbortRef.current.abort();
+      }
+    };
   }, [activeDatasetId]);
+
+  const trackVizJob = async (jobId: string) => {
+    if (pollAbortRef.current) pollAbortRef.current.abort();
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+
+    setIsRunning(true);
+    try {
+      const terminal = await pollJobUntilTerminal({
+        jobId,
+        signal: controller.signal,
+        onUpdate: (job) => setActiveJob(job),
+      });
+
+      if (terminal.status === 'COMPLETED') {
+        const res = await api.getVisualization(activeDatasetId);
+        setVizData(res);
+        if (res.points.length > 0) setSelectedPoint(res.points[0]);
+        setStatusMsg(`Projection completed (${res.total_points} points plotted).`);
+      } else if (terminal.status === 'FAILED') {
+        setStatusMsg(`Reduction failed: ${terminal.error || terminal.message || 'Unknown error'}`);
+      } else if (terminal.status === 'CANCELLED') {
+        setStatusMsg('Projection job was cancelled.');
+      }
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        setStatusMsg(`Job tracking error: ${err.message}`);
+      }
+    } finally {
+      setIsRunning(false);
+    }
+  };
 
   const handleRunReduction = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeDatasetId) return;
+    if (!activeDatasetId || isRunning) return;
 
     setIsRunning(true);
-    setStatusMsg(`Computing 2D high-dimensional projection using ${method.toUpperCase()}...`);
+    setStatusMsg(`Submitting ${method.toUpperCase()} dimensionality reduction job...`);
 
     try {
-      const res = await api.runVisualization(activeDatasetId, {
-        method,
-        perplexity,
-        sample_limit: sampleLimit,
-        random_state: 42,
+      const queued = await api.runVisualization(
+        activeDatasetId,
+        {
+          method,
+          perplexity,
+          sample_limit: sampleLimit,
+          random_state: 42,
+        },
+        true
+      );
+      setActiveJob({
+        job_id: queued.job_id,
+        dataset_id: activeDatasetId,
+        task_type: 'VISUALIZATION',
+        status: 'QUEUED',
+        progress: 0,
+        phase: 'Queued in job queue',
       });
-      setVizData(res);
-      if (res.points.length > 0) setSelectedPoint(res.points[0]);
-      setStatusMsg(`Projection completed in ${res.execution_time_ms} ms (${res.total_points} points plotted).`);
+      await trackVizJob(queued.job_id);
     } catch (err: any) {
-      setStatusMsg(`Reduction failed: ${err.message}`);
-    } finally {
+      setStatusMsg(`Submission failed: ${err.message}`);
       setIsRunning(false);
+    }
+  };
+
+  const handleCancelActiveJob = async () => {
+    if (!activeJob) return;
+    try {
+      await api.cancelJob(activeJob.job_id);
+    } catch (err: any) {
+      setStatusMsg(`Cancel error: ${err.message}`);
+    }
+  };
+
+  const handleRetryActiveJob = async () => {
+    if (!activeJob) return;
+    try {
+      const retried = await api.retryJob(activeJob.job_id);
+      await trackVizJob(retried.job_id);
+    } catch (err: any) {
+      setStatusMsg(`Retry error: ${err.message}`);
     }
   };
 
@@ -136,12 +212,12 @@ export const VisualizationStudioPage: React.FC<VisualizationStudioPageProps> = (
             </div>
           </div>
 
-          {statusMsg && (
-            <p className="text-xs text-cyan-400 bg-cyan-950/40 border border-cyan-900/40 p-2.5 rounded-lg flex items-center gap-2">
-              <Info className="w-3.5 h-3.5 shrink-0" />
-              <span>{statusMsg}</span>
-            </p>
-          )}
+          <BackgroundJobBanner
+            job={activeJob}
+            statusMessage={statusMsg}
+            onCancel={handleCancelActiveJob}
+            onRetry={handleRetryActiveJob}
+          />
         </form>
       </div>
 

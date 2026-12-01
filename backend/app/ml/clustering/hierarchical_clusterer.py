@@ -42,6 +42,10 @@ class HierarchicalClusterer:
     ) -> Dict[str, Any]:
         start_time = time.time()
         n_samples = X.shape[0]
+        if n_samples == 0:
+            raise ValueError("Cannot cluster an empty dataset.")
+        if n_samples < 2:
+            raise ValueError("Hierarchical clustering requires at least 2 log records.")
 
         # CRITICAL MEMORY FIX: Subsample sparse matrix BEFORE dense conversion!
         is_sampled = n_samples > self.max_samples
@@ -56,6 +60,14 @@ class HierarchicalClusterer:
             eval_sparse = X
             eval_records = log_records
             evaluated_count = n_samples
+
+        effective_k = min(self.n_clusters, evaluated_count)
+        if effective_k < self.n_clusters:
+            self.model = AgglomerativeClustering(
+                n_clusters=effective_k,
+                metric=self.metric,
+                linkage=self.linkage
+            )
 
         # Convert ONLY the sampled subset to dense representation
         eval_dense = eval_sparse.toarray() if sp.issparse(eval_sparse) else eval_sparse
@@ -84,7 +96,7 @@ class HierarchicalClusterer:
 
         # Cluster summaries & representative medoids
         cluster_summaries = []
-        for k in range(self.n_clusters):
+        for k in range(effective_k):
             k_mask = (sub_labels == k)
             k_sub_indices = np.where(k_mask)[0]
             cluster_size = len(k_sub_indices)
@@ -132,7 +144,7 @@ class HierarchicalClusterer:
             "algorithm": "hierarchical",
             "labels": full_labels,
             "assignment_statuses": full_statuses,
-            "n_clusters": self.n_clusters,
+            "n_clusters": effective_k,
             "evaluated_samples": evaluated_count,
             "total_samples": n_samples,
             "sampling_ratio": round(evaluated_count / n_samples, 4),

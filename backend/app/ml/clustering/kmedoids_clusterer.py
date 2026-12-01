@@ -32,6 +32,8 @@ class KMedoidsClusterer:
     ) -> Dict[str, Any]:
         start_time = time.time()
         n_samples = X.shape[0]
+        if n_samples == 0:
+            raise ValueError("Cannot cluster an empty dataset.")
 
         is_sampled = n_samples > self.max_samples
         if is_sampled:
@@ -46,13 +48,15 @@ class KMedoidsClusterer:
             eval_records = log_records
             evaluated_count = n_samples
 
+        effective_k = min(self.n_clusters, evaluated_count)
+
         # Compute cosine pairwise distance matrix for evaluated sample
         dist_matrix = pairwise_distances(eval_sparse, metric="cosine")
 
         # 1. Initialize medoids using k-means++ style heuristic on distance matrix
         np.random.seed(self.random_state)
         medoid_indices = [int(np.random.choice(evaluated_count))]
-        for _ in range(1, self.n_clusters):
+        for _ in range(1, effective_k):
             # Distance from each point to nearest chosen medoid
             min_dists = np.min(dist_matrix[:, medoid_indices], axis=1)
             probs = min_dists ** 2
@@ -72,7 +76,7 @@ class KMedoidsClusterer:
 
         for iteration in range(self.max_iter):
             improved = False
-            for k in range(self.n_clusters):
+            for k in range(effective_k):
                 cluster_members = np.where(labels == k)[0]
                 if len(cluster_members) == 0:
                     continue
@@ -117,7 +121,7 @@ class KMedoidsClusterer:
 
         # Cluster summaries with actual medoids
         cluster_summaries = []
-        for k in range(self.n_clusters):
+        for k in range(effective_k):
             k_mask = (labels == k)
             k_sub_indices = np.where(k_mask)[0]
             cluster_size = len(k_sub_indices)
@@ -168,7 +172,7 @@ class KMedoidsClusterer:
             "algorithm": "kmedoids",
             "labels": full_labels,
             "assignment_statuses": full_statuses,
-            "n_clusters": self.n_clusters,
+            "n_clusters": effective_k,
             "evaluated_samples": evaluated_count,
             "total_samples": n_samples,
             "sampling_ratio": round(evaluated_count / n_samples, 4),
