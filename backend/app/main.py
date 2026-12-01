@@ -37,7 +37,23 @@ async def lifespan(app: FastAPI):
     finally:
         db.close()
 
-    yield
+    # Single continuous queue consumer in the hosted container.
+    worker = None
+    worker_thread = None
+    if os.getenv("LOGCLUSTER_HOSTED_WORKER") == "1":
+        import threading
+        from app.worker import LogClusterWorker
+        worker = LogClusterWorker()
+        worker.running = True
+        worker_thread = threading.Thread(target=worker.run_loop, name="hosted-job-worker", daemon=True)
+        worker_thread.start()
+        app.state.job_worker_thread = worker_thread
+    try:
+        yield
+    finally:
+        if worker is not None:
+            worker.running = False
+            worker_thread.join(timeout=5)
 
 
 app = FastAPI(
