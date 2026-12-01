@@ -18,6 +18,7 @@
 **/*.key
 **/*.log
 !backend/tests/fixtures/*.log
+!data/samples/regression_500.log
 data/raw/*
 data/processed/*
 models/*

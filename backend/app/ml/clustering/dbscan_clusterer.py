@@ -31,6 +31,8 @@ class DBSCANClusterer:
     ) -> Dict[str, Any]:
         start_time = time.time()
         n_samples = X.shape[0]
+        if n_samples == 0:
+            raise ValueError("Cannot run DBSCAN clustering on an empty dataset.")
 
         # Determine evaluation mode: exact vs. sampled
         is_sampled = (not self.exact) and (n_samples > self.max_samples)

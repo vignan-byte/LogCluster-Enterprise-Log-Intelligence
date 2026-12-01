@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Dataset } from '../types';
-import { Database, Sun, Moon, Sparkles, RefreshCw, Activity, X, Ban, CheckCircle, AlertTriangle, Clock, Menu } from 'lucide-react';
+import { Database, Sun, Moon, Sparkles, RefreshCw, Activity, X, Ban, CheckCircle, AlertTriangle, Clock, Menu, RotateCcw } from 'lucide-react';
 import { api } from '../services/api';
 
 interface NavbarProps {
@@ -30,6 +30,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [showJobsModal, setShowJobsModal] = useState<boolean>(false);
   const [systemInfo, setSystemInfo] = useState<any>(null);
 
+  const activeJobs = jobs.filter((j) => j.status === 'RUNNING' || j.status === 'QUEUED');
+
   const fetchJobs = async () => {
     try {
       const [jobList, sysInfo] = await Promise.all([
@@ -45,11 +47,19 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   useEffect(() => {
     fetchJobs();
-    const interval = setInterval(fetchJobs, 4000);
+    const intervalMs = showJobsModal || activeJobs.length > 0 ? 2500 : 12000;
+    const interval = setInterval(fetchJobs, intervalMs);
     return () => clearInterval(interval);
-  }, []);
+  }, [showJobsModal, activeJobs.length]);
 
-  const activeJobs = jobs.filter((j) => j.status === 'RUNNING' || j.status === 'QUEUED');
+  const handleRetryJob = async (jobId: string) => {
+    try {
+      await api.retryJob(jobId);
+      await fetchJobs();
+    } catch (e: any) {
+      console.error('Failed to retry job', e);
+    }
+  };
 
   const toggleTheme = () => {
     const nextTheme = theme === 'dark' ? 'light' : 'dark';
@@ -150,14 +160,17 @@ export const Navbar: React.FC<NavbarProps> = ({
                 ? 'bg-emerald-950/60 border-emerald-800/60 text-emerald-400'
                 : 'bg-amber-950/60 border-amber-800/60 text-amber-400'
             }`}
-            title={`LogCluster V${systemInfo?.version || '6.0.0'} (${systemInfo?.status || 'ONLINE'})`}
+            title={`LogCluster V${systemInfo?.release_version || '6.1.0'} (${systemInfo?.status || 'UNKNOWN'}) — Worker: ${systemInfo?.runtime?.worker_status || 'UNKNOWN'}`}
           >
             <span
               className={`w-2 h-2 rounded-full ${
                 systemInfo?.status === 'HEALTHY' ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
               }`}
             />
-            <span>LogCluster V{systemInfo?.version || '6.0.0'}</span>
+            <span>
+              LogCluster V{systemInfo?.release_version || '6.1.0'}
+              {systemInfo?.status === 'DEGRADED' ? ' (DEGRADED)' : ''}
+            </span>
           </div>
 
           {/* Theme Toggle */}
@@ -228,6 +241,16 @@ export const Navbar: React.FC<NavbarProps> = ({
                           >
                             <Ban className="w-3 h-3" />
                             <span>Cancel</span>
+                          </button>
+                        )}
+                        {(j.status === 'FAILED' || j.status === 'CANCELLED') && j.execution_mode !== 'LEGACY_INLINE' && (
+                          <button
+                            onClick={() => handleRetryJob(j.job_id)}
+                            title="Retry Job"
+                            className="flex items-center gap-1 text-xs bg-blue-950/60 text-blue-300 border border-blue-800 hover:bg-blue-900/60 px-2 py-0.5 rounded"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Retry</span>
                           </button>
                         )}
                       </div>

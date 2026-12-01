@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../services/api';
 import { ClusteringResult, ClusterSummary, VisualizationPoint, ElbowCurve, KDistanceCurve } from '../types';
 import { ScatterPlot2D } from '../components/ScatterPlot2D';
+import { BackgroundJobBanner } from '../components/BackgroundJobBanner';
+import { BackgroundJobState, pollJobUntilTerminal } from '../utils/jobPoller';
 import { Network, Play, Settings2, BarChart2, CheckCircle, Info, Hash, Activity, Compass, GitMerge, Sliders, X } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 
@@ -14,6 +16,8 @@ export const ClusterIntelligencePage: React.FC<ClusterIntelligencePageProps> = (
   const [vizPoints, setVizPoints] = useState<VisualizationPoint[]>([]);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [statusMsg, setStatusMsg] = useState<string>('');
+  const [activeJob, setActiveJob] = useState<BackgroundJobState | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
 
   // Form config
   const [algorithm, setAlgorithm] = useState<string>('kmeans');
@@ -64,42 +68,132 @@ export const ClusterIntelligencePage: React.FC<ClusterIntelligencePageProps> = (
   };
 
   useEffect(() => {
+    if (pollAbortRef.current) {
+      pollAbortRef.current.abort();
+      pollAbortRef.current = null;
+    }
+    setActiveJob(null);
+    setStatusMsg('');
+    setIsRunning(false);
     loadData();
+    return () => {
+      if (pollAbortRef.current) {
+        pollAbortRef.current.abort();
+      }
+    };
   }, [activeDatasetId]);
+
+  const trackBackgroundClusteringJob = async (jobId: string) => {
+    if (pollAbortRef.current) pollAbortRef.current.abort();
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+
+    setIsRunning(true);
+    try {
+      const terminal = await pollJobUntilTerminal({
+        jobId,
+        signal: controller.signal,
+        onUpdate: (job) => setActiveJob(job),
+      });
+
+      if (terminal.status === 'COMPLETED') {
+        await Promise.all([
+          api.getLatestClustering(activeDatasetId).then((data) => {
+            if (data.status === 'ready') {
+              setClusteringResult({
+                dataset_id: activeDatasetId,
+                experiment_id: data.experiment_id,
+                algorithm: data.algorithm,
+                n_clusters: data.cluster_summaries.length,
+                evaluated_samples: data.evaluated_samples,
+                total_samples: data.sample_size,
+                sampling_ratio: data.sampling_ratio,
+                is_approximate: data.is_approximate,
+                noise_count: data.metrics?.noise_count || 0,
+                noise_percentage: data.metrics?.noise_percentage || 0,
+                silhouette_score: data.metrics?.silhouette_score,
+                davies_bouldin_index: data.metrics?.davies_bouldin_index,
+                calinski_harabasz_index: data.metrics?.calinski_harabasz_index,
+                stability_score: data.metrics?.stability_score,
+                execution_time_ms: data.execution_time_ms || 0,
+                cluster_summaries: data.cluster_summaries,
+              });
+            }
+          }),
+          api.getVisualization(activeDatasetId).then((v) => setVizPoints(v.points)).catch(() => {}),
+        ]);
+        setStatusMsg(
+          `Clustering completed in ${terminal.result?.execution_time_ms ?? 0} ms!`
+        );
+      } else if (terminal.status === 'FAILED') {
+        setStatusMsg(`Clustering failed: ${terminal.error || terminal.message || 'Unknown error'}`);
+      } else if (terminal.status === 'CANCELLED') {
+        setStatusMsg('Clustering job was cancelled.');
+      }
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        setStatusMsg(`Job tracking error: ${err.message}`);
+      }
+    } finally {
+      setIsRunning(false);
+    }
+  };
 
   const handleRunClustering = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeDatasetId) return;
+    if (!activeDatasetId || isRunning) return;
 
     setIsRunning(true);
-    setStatusMsg(`Extracting ${featureType} features and running ${algorithm.toUpperCase()}...`);
+    setStatusMsg(`Submitting ${algorithm.toUpperCase()} clustering job...`);
 
     try {
-      const res = await api.runClustering(activeDatasetId, {
-        algorithm,
-        feature_type: featureType,
-        n_clusters: nClusters,
-        eps,
-        min_samples: minSamples,
-        approximate,
-        linkage,
-        sample_limit: sampleLimit,
-        max_features: 1000,
-        random_state: 42,
-      });
-      setClusteringResult(res);
-      setStatusMsg(
-        `Discovered ${res.n_clusters} clusters (${res.evaluated_samples || res.total_samples} samples evaluated${
-          res.is_approximate ? ', approximate' : ''
-        }) in ${res.execution_time_ms} ms!`
+      const queued = await api.runClustering(
+        activeDatasetId,
+        {
+          algorithm,
+          feature_type: featureType,
+          n_clusters: nClusters,
+          eps,
+          min_samples: minSamples,
+          approximate,
+          linkage,
+          sample_limit: sampleLimit,
+          max_features: 1000,
+          random_state: 42,
+        },
+        true
       );
-
-      const vizRes = await api.getVisualization(activeDatasetId);
-      setVizPoints(vizRes.points);
+      setActiveJob({
+        job_id: queued.job_id,
+        dataset_id: activeDatasetId,
+        task_type: 'CLUSTERING',
+        status: 'QUEUED',
+        progress: 0,
+        phase: 'Queued in job queue',
+      });
+      await trackBackgroundClusteringJob(queued.job_id);
     } catch (err: any) {
-      setStatusMsg(`Execution failed: ${err.message}`);
-    } finally {
+      setStatusMsg(`Submission failed: ${err.message}`);
       setIsRunning(false);
+    }
+  };
+
+  const handleCancelActiveJob = async () => {
+    if (!activeJob) return;
+    try {
+      await api.cancelJob(activeJob.job_id);
+    } catch (err: any) {
+      setStatusMsg(`Cancel error: ${err.message}`);
+    }
+  };
+
+  const handleRetryActiveJob = async () => {
+    if (!activeJob) return;
+    try {
+      const retried = await api.retryJob(activeJob.job_id);
+      await trackBackgroundClusteringJob(retried.job_id);
+    } catch (err: any) {
+      setStatusMsg(`Retry error: ${err.message}`);
     }
   };
 
@@ -318,12 +412,12 @@ export const ClusterIntelligencePage: React.FC<ClusterIntelligencePageProps> = (
             </div>
           </div>
 
-          {statusMsg && (
-            <p className="text-xs text-blue-400 bg-blue-950/40 border border-blue-900/40 p-2.5 rounded-lg flex items-center gap-2">
-              <Info className="w-3.5 h-3.5 shrink-0" />
-              <span>{statusMsg}</span>
-            </p>
-          )}
+          <BackgroundJobBanner
+            job={activeJob}
+            statusMessage={statusMsg}
+            onCancel={handleCancelActiveJob}
+            onRetry={handleRetryActiveJob}
+          />
         </form>
       </div>
 

@@ -5,12 +5,12 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
 from sqlalchemy.orm import Session
 
-from app.db.session import get_db, SessionLocal
+from app.db.session import get_db
 from app.core.config import settings
 from app.models.dataset import Dataset
 from app.schemas.dataset import DatasetResponse, DatasetListResponse, DatasetStats
 from app.services.dataset_service import DatasetService
-from app.services.job_service import JobService
+from app.services.job_service import JobService, JobConflictError
 
 router = APIRouter()
 
@@ -87,16 +87,14 @@ async def upload_dataset(
     )
     
     if background:
-        def _bg_ingest(progress_callback=None):
-            w_db = SessionLocal()
-            try:
-                ds = w_db.query(Dataset).filter(Dataset.id == dataset.id).first()
-                if ds:
-                    DatasetService.ingest_file(w_db, ds, progress_callback=progress_callback)
-            finally:
-                w_db.close()
-
-        JobService.submit_job(_bg_ingest, job_type="DATASET_INGESTION", dataset_id=dataset.id)
+        try:
+            JobService.submit_task(
+                job_type="DATASET_INGESTION",
+                dataset_id=dataset.id,
+                payload={"batch_size": 500},
+            )
+        except JobConflictError as e:
+            raise HTTPException(status_code=409, detail=str(e))
         return DatasetResponse.model_validate(dataset)
 
     # Synchronously parse for immediate availability

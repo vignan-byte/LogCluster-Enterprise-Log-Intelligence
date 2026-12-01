@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../services/api';
 import { AnomalyDetectionResult, AnomalyEvent } from '../types';
+import { BackgroundJobBanner } from '../components/BackgroundJobBanner';
+import { BackgroundJobState, pollJobUntilTerminal } from '../utils/jobPoller';
 import { AlertTriangle, ShieldAlert, Play, Settings2, Info, CheckCircle2, ChevronRight } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 
@@ -13,6 +15,8 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ acti
   const [selectedEvent, setSelectedEvent] = useState<AnomalyEvent | null>(null);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [statusMsg, setStatusMsg] = useState<string>('');
+  const [activeJob, setActiveJob] = useState<BackgroundJobState | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
 
   // Form config
   const [algorithm, setAlgorithm] = useState<string>('isolation_forest');
@@ -43,33 +47,117 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ acti
   };
 
   useEffect(() => {
+    if (pollAbortRef.current) {
+      pollAbortRef.current.abort();
+      pollAbortRef.current = null;
+    }
+    setActiveJob(null);
+    setStatusMsg('');
+    setIsRunning(false);
     loadData();
+    return () => {
+      if (pollAbortRef.current) {
+        pollAbortRef.current.abort();
+      }
+    };
   }, [activeDatasetId]);
+
+  const trackAnomalyJob = async (jobId: string) => {
+    if (pollAbortRef.current) pollAbortRef.current.abort();
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+
+    setIsRunning(true);
+    try {
+      const terminal = await pollJobUntilTerminal({
+        jobId,
+        signal: controller.signal,
+        onUpdate: (job) => setActiveJob(job),
+      });
+
+      if (terminal.status === 'COMPLETED') {
+        const data = await api.getTopAnomalies(activeDatasetId, 50);
+        if (data && data.items) {
+          setAnomalyResult({
+            dataset_id: activeDatasetId,
+            experiment_id: data.experiment_id,
+            algorithm: data.algorithm,
+            total_events: data.metrics?.total_events || 0,
+            anomalies_detected: data.total_anomalies,
+            anomaly_percentage: data.metrics?.anomaly_percentage || 0,
+            score_threshold: data.metrics?.score_threshold || 0,
+            execution_time_ms: data.execution_time_ms || 0,
+            top_anomalies: data.items,
+            severity_breakdown: data.severity_breakdown || {},
+            service_breakdown: data.service_breakdown || {},
+          });
+          if (data.items.length > 0) setSelectedEvent(data.items[0]);
+        }
+        setStatusMsg(`Detected ${data?.total_anomalies ?? 0} anomalies!`);
+      } else if (terminal.status === 'FAILED') {
+        setStatusMsg(`Detection failed: ${terminal.error || terminal.message || 'Unknown error'}`);
+      } else if (terminal.status === 'CANCELLED') {
+        setStatusMsg('Anomaly detection job was cancelled.');
+      }
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        setStatusMsg(`Job tracking error: ${err.message}`);
+      }
+    } finally {
+      setIsRunning(false);
+    }
+  };
 
   const handleRunDetection = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeDatasetId) return;
+    if (!activeDatasetId || isRunning) return;
 
     setIsRunning(true);
-    setStatusMsg(`Training ${algorithm.toUpperCase()} and computing outlier decision functions...`);
+    setStatusMsg(`Submitting ${algorithm.toUpperCase()} anomaly detection job...`);
 
     try {
-      const res = await api.runAnomalyDetection(activeDatasetId, {
-        algorithm,
-        contamination,
-        n_neighbors: nNeighbors,
-        max_features: 1000,
-        random_state: 42,
+      const queued = await api.runAnomalyDetection(
+        activeDatasetId,
+        {
+          algorithm,
+          contamination,
+          n_neighbors: nNeighbors,
+          max_features: 1000,
+          random_state: 42,
+        },
+        true
+      );
+      setActiveJob({
+        job_id: queued.job_id,
+        dataset_id: activeDatasetId,
+        task_type: 'ANOMALY_DETECTION',
+        status: 'QUEUED',
+        progress: 0,
+        phase: 'Queued in job queue',
       });
-      setAnomalyResult(res);
-      if (res.top_anomalies.length > 0) {
-        setSelectedEvent(res.top_anomalies[0]);
-      }
-      setStatusMsg(`Detected ${res.anomalies_detected} anomalies (${res.anomaly_percentage}%) in ${res.execution_time_ms} ms!`);
+      await trackAnomalyJob(queued.job_id);
     } catch (err: any) {
-      setStatusMsg(`Detection failed: ${err.message}`);
-    } finally {
+      setStatusMsg(`Submission failed: ${err.message}`);
       setIsRunning(false);
+    }
+  };
+
+  const handleCancelActiveJob = async () => {
+    if (!activeJob) return;
+    try {
+      await api.cancelJob(activeJob.job_id);
+    } catch (err: any) {
+      setStatusMsg(`Cancel error: ${err.message}`);
+    }
+  };
+
+  const handleRetryActiveJob = async () => {
+    if (!activeJob) return;
+    try {
+      const retried = await api.retryJob(activeJob.job_id);
+      await trackAnomalyJob(retried.job_id);
+    } catch (err: any) {
+      setStatusMsg(`Retry error: ${err.message}`);
     }
   };
 
@@ -175,12 +263,12 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ acti
             )}
           </div>
 
-          {statusMsg && (
-            <p className="text-xs text-rose-400 bg-rose-950/40 border border-rose-900/40 p-2.5 rounded-lg flex items-center gap-2">
-              <Info className="w-3.5 h-3.5 shrink-0" />
-              <span>{statusMsg}</span>
-            </p>
-          )}
+          <BackgroundJobBanner
+            job={activeJob}
+            statusMessage={statusMsg}
+            onCancel={handleCancelActiveJob}
+            onRetry={handleRetryActiveJob}
+          />
         </form>
       </div>
 

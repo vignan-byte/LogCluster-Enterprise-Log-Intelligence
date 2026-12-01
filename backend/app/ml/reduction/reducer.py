@@ -21,15 +21,23 @@ class DimensionalityReducer:
         """
         start_time = time.time()
         n_samples, n_features = X.shape
-        if n_samples < 2 or n_features < 2:
-            raise ValueError("Need at least 2 samples and 2 features for 2D projection")
+        if n_samples < 2:
+            raise ValueError("Need at least 2 log records for 2D projection.")
 
-        svd = TruncatedSVD(n_components=2, random_state=random_state)
-        coords = svd.fit_transform(X)
-        duration_ms = (time.time() - start_time) * 1000.0
+        if n_features < 2:
+            # Handle ultra-sparse / 1-token edge case gracefully
+            dense_1d = X.toarray() if sp.issparse(X) else np.asarray(X)
+            coords = np.column_stack([dense_1d[:, 0], np.zeros(n_samples, dtype=float)])
+            explained_var = [1.0, 0.0]
+            total_var = 1.0
+            duration_ms = (time.time() - start_time) * 1000.0
+        else:
+            svd = TruncatedSVD(n_components=2, random_state=random_state)
+            coords = svd.fit_transform(X)
+            duration_ms = (time.time() - start_time) * 1000.0
 
-        explained_var = [round(float(v), 4) for v in svd.explained_variance_ratio_]
-        total_var = round(float(sum(explained_var)), 4)
+            explained_var = [round(float(v), 4) for v in svd.explained_variance_ratio_]
+            total_var = round(float(sum(explained_var)), 4)
 
         if n_samples > sample_limit:
             np.random.seed(random_state)
@@ -86,7 +94,9 @@ class DimensionalityReducer:
         this is executed on a bounded representative sample.
         """
         start_time = time.time()
-        n_samples = X.shape[0]
+        n_samples, n_features = X.shape
+        if n_samples < 2:
+            raise ValueError("Need at least 2 log records for PCA 2D projection.")
 
         if n_samples > max_samples:
             np.random.seed(random_state)
@@ -98,12 +108,18 @@ class DimensionalityReducer:
             sub_records = log_records
 
         sub_dense = sub_X.toarray() if sp.issparse(sub_X) else sub_X
-        pca = PCA(n_components=2, random_state=random_state)
-        coords = pca.fit_transform(sub_dense)
-        duration_ms = (time.time() - start_time) * 1000.0
+        if n_features < 2:
+            coords = np.column_stack([sub_dense[:, 0], np.zeros(sub_dense.shape[0], dtype=float)])
+            explained_var = [1.0, 0.0]
+            total_var = 1.0
+            duration_ms = (time.time() - start_time) * 1000.0
+        else:
+            pca = PCA(n_components=2, random_state=random_state)
+            coords = pca.fit_transform(sub_dense)
+            duration_ms = (time.time() - start_time) * 1000.0
 
-        explained_var = [round(float(v), 4) for v in pca.explained_variance_ratio_]
-        total_var = round(float(sum(explained_var)), 4)
+            explained_var = [round(float(v), 4) for v in pca.explained_variance_ratio_]
+            total_var = round(float(sum(explained_var)), 4)
 
         points = []
         for i, rec in enumerate(sub_records):

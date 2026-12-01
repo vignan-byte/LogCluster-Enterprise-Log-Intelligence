@@ -1,32 +1,38 @@
-# LogCluster — Known Limitations & Future Enhancements
+# LogCluster — Known Limitations & Architectural Boundaries
 
-In accordance with engineering integrity principles, this document provides an honest, empirical disclosure of current platform constraints and architectural boundaries.
-
----
-
-## 1. Algorithmic & Computational Limitations
-
-### A. Quadratic Scaling in DBSCAN and Hierarchical Clustering
-- **Limitation**: Both DBSCAN and Agglomerative Hierarchical clustering have $O(N^2)$ time and space complexity with respect to pairwise distance calculations.
-- **Empirical Boundary**: On datasets exceeding 10,000 events, full distance matrix computation can exhaust workstation RAM.
-- **Current Safeguard**: The platform automatically subsamples representative subsets (10,000 for DBSCAN, 2,500 for Hierarchical) and documents this in response metadata.
-- **Future Upgrade**: Approximate nearest-neighbor graph construction (e.g. HNSW, Annoy) to scale DBSCAN to $O(N \log N)$.
-
-### B. Vocabulary Overlap in TF-IDF Representations
-- **Limitation**: TF-IDF models word and character n-gram frequencies. If two log messages describe the identical root cause using completely distinct vocabulary (e.g. *"out of storage space"* vs *"disk capacity exhausted"*), TF-IDF assigns them orthogonal vectors ($\cos \theta = 0$).
-- **Future Upgrade**: Optional fine-tuned sentence transformer embeddings (e.g. `all-MiniLM-L6-v2`) via an asynchronous GPU/CPU worker.
+In accordance with engineering integrity principles, this document provides an honest, empirical disclosure of current platform constraints and deployment boundaries.
 
 ---
 
-## 2. Infrastructure & Persistence Boundaries
+## 1. Algorithmic & Machine Learning Limitations
 
-### A. SQLite Concurrency
-- **Limitation**: SQLite operates with file-level write locking. While read throughput is high, multiple simultaneous file uploads or parallel ML training jobs will experience write contention.
-- **Future Upgrade**: Migration to PostgreSQL or TimescaleDB using the existing SQLAlchemy 2.0 ORM abstraction.
+### A. LOF on Highly Repetitive Enterprise Logs
+- **Behavior**: Identical cleaned log messages produce identical L2-normalized TF-IDF feature vectors. Evaluating `LocalOutlierFactor` directly on thousands of identical copies creates degenerate zero-distance neighborhoods (`k-dist = 0`).
+- **V6.1 Strategy**: `LOFDetector` evaluates cosine neighborhood density over distinct feature vector groups (`X_unique`) with clamped `effective_k = min(n_neighbors, n_unique - 1)` and combines structural isolation (`0.65`) with log-inverse template rarity (`0.35`), mapping scores back 1-to-1 to every `LogRecord`.
+- **Remaining Limitation**: If a dataset has `<= 2` unique templates across all logs, cosine neighborhood geometry cannot discriminate local outliers and relies strictly on frequency rarity (or returns uniform `0.0` when all vectors are identical).
 
-### B. Ingestion Execution Model
-- **Limitation**: Ingestion of uploaded files executes synchronously within the request context. While a 10,000-line file parses in ~3.3 seconds, files exceeding 500,000 lines would block the HTTP worker.
-- **Future Upgrade**: Decoupled asynchronous background task queue (Celery or RQ with Redis).
+### B. Quadratic Scaling in DBSCAN and Hierarchical Clustering
+- **Limitation**: Standard pairwise cosine/Euclidean distance computation scales as $O(N^2)$ memory/time.
+- **Current Safeguard**: Automatic bounded sampling (`max_samples = 10,000` for DBSCAN with k-NN core approximation, `2,500` for Hierarchical) keeps resident RSS under 260 MB.
 
-### C. Single-User Authentication Boundary
-- **Limitation**: The platform is configured for single-node local development and laboratory environments. It does not enforce multi-tenancy, JWT session tokens, or RBAC user roles.
+### C. Lexical Boundary in TF-IDF Vectorization
+- **Limitation**: Word/character n-gram TF-IDF models lexical overlap rather than cross-synonym semantics without pretrained neural embeddings.
+
+---
+
+## 2. Deployment, Persistence & Concurrency Boundaries
+
+### A. Render Free Tier Constraints
+- **Cold Starts & Sleep**: Render Free web services spin down after inactivity; cold start + Alembic startup checks + initial synthetic dataset seeding take several seconds before `/api/v1/ready` reports `READY`.
+- **Ephemeral Local Storage**: Without a paid persistent disk or external database, SQLite files (`logcluster.db`, `nexus_commerce.db`) and uploaded `.log` files live on the container filesystem and **do not persist across Render redeploys or container replacements**.
+- **Memory & Upload Ceilings**: `render.yaml` caps `MAX_UPLOAD_SIZE_BYTES` at `5 MB` (`5242880`) and forces `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `NUMBA_NUM_THREADS=1` inside `--workers 1` to remain safely within Render Free's 512 MB RAM ceiling. Very large datasets (> 20k logs with dense PCA/t-SNE) are unsupported on Free tier hardware.
+
+### B. SQLite Single-Writer Architecture
+- **Behavior**: SQLite WAL mode supports concurrent reads alongside one writer. V6.1 eliminates intra-job self-deadlocks completely and uses short atomic commits plus bounded retries for cross-thread heartbeat/lease contention.
+- **Limitation**: Running parallel independent heavy ingestion jobs simultaneously across multiple OS processes would still serialize on SQLite's single writer lock; a single continuous queue consumer (`hosted_worker` or `standalone_worker`) per SQLite file is recommended.
+
+### C. Upstream Starlette Warning
+- `starlette 0.38.6` (bundled with `fastapi 0.115.0`) emits `PendingDeprecationWarning: Please use import python_multipart instead` when `python-multipart >= 0.0.13` is installed. No functional impact occurs.
+
+### D. Single-Tenant Demonstration Auth Model
+- For INT396 academic demonstration convenience, the main analytical endpoints do not enforce multi-tenant JWT RBAC (NEXUS Commerce provides simulated store authentication in its isolated DB). Production multi-tenant deployments should place an auth gateway/reverse proxy in front of `/api/v1`.

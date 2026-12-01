@@ -14,12 +14,10 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship, Session
 
 COMMERCE_DB_PATH = Path(__file__).resolve().parent / "nexus_commerce.db"
-COMMERCE_DB_URL = f"sqlite:///{COMMERCE_DB_PATH}"
+COMMERCE_DB_URL = os.getenv("NEXUS_COMMERCE_DB_URL") or f"sqlite:///{COMMERCE_DB_PATH}"
 
-commerce_engine = create_engine(
-    COMMERCE_DB_URL,
-    connect_args={"check_same_thread": False}
-)
+from app.db.session import create_configured_engine  # noqa: E402
+commerce_engine = create_configured_engine(COMMERCE_DB_URL)
 CommerceSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=commerce_engine)
 CommerceBase = declarative_base()
 

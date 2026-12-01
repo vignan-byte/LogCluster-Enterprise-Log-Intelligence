@@ -1,14 +1,18 @@
 import os
 import uuid
+import socket
 import logging
+import threading
+from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
-from app.db.session import engine, Base, SessionLocal
+from app.db.session import SessionLocal
 from app.db.migrations import run_db_migrations, recover_interrupted_jobs
 from app.api.v1.api import api_router
 from app.services.dataset_service import DatasetService
@@ -19,11 +23,11 @@ logger = logging.getLogger("app.main")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # 1. Run database migrations versioned via Alembic
+    # 1. Run database migrations versioned via Alembic (fails startup on migration error)
     run_db_migrations()
 
-    # 2. Recover or explicitly fail any interrupted jobs from prior execution
-    recover_interrupted_jobs()
+    # 2. Recover interrupted jobs while preserving valid QUEUED durable jobs and live workers
+    recover_interrupted_jobs(preserve_queued=True)
 
     # 3. Seed synthetic demonstration datasets on first startup if empty
     db = SessionLocal()
@@ -37,23 +41,34 @@ async def lifespan(app: FastAPI):
     finally:
         db.close()
 
-    # Single continuous queue consumer in the hosted container.
+    # 4. Single continuous queue consumer in hosted container mode (never overrides Uvicorn signals)
     worker = None
     worker_thread = None
-    if os.getenv("LOGCLUSTER_HOSTED_WORKER") == "1":
-        import threading
+    if os.getenv("LOGCLUSTER_HOSTED_WORKER") == "1" and not getattr(app.state, "hosted_worker_active", False):
         from app.worker import LogClusterWorker
-        worker = LogClusterWorker()
+        worker_id = f"hosted-worker-{socket.gethostname()}-{os.getpid()}"
+        worker = LogClusterWorker(worker_id=worker_id, register_signals=False)
         worker.running = True
-        worker_thread = threading.Thread(target=worker.run_loop, name="hosted-job-worker", daemon=True)
-        worker_thread.start()
+        worker_thread = threading.Thread(target=worker.run_loop, name="hosted-job-worker", daemon=False)
+        app.state.hosted_worker = worker
         app.state.job_worker_thread = worker_thread
+        app.state.hosted_worker_active = True
+        worker_thread.start()
+        logger.info(f"Hosted worker '{worker_id}' started inside FastAPI lifespan.")
+
     try:
         yield
     finally:
         if worker is not None:
-            worker.running = False
-            worker_thread.join(timeout=5)
+            logger.info("Stopping hosted background worker gracefully...")
+            worker.request_stop()
+            if worker_thread is not None and worker_thread.is_alive():
+                worker_thread.join(timeout=10.0)
+                if worker_thread.is_alive():
+                    logger.warning("Hosted worker did not stop within 10s shutdown window.")
+            app.state.hosted_worker_active = False
+            app.state.hosted_worker = None
+            app.state.job_worker_thread = None
 
 
 app = FastAPI(
@@ -63,7 +78,7 @@ app = FastAPI(
     openapi_url=f"{settings.API_V1_STR}/openapi.json",
     docs_url=f"{settings.API_V1_STR}/docs",
     redoc_url=f"{settings.API_V1_STR}/redoc",
-    lifespan=lifespan
+    lifespan=lifespan,
 )
 
 # Request ID & Latency Tracking Middleware
@@ -98,7 +113,7 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         422: "UNPROCESSABLE_ENTITY",
         429: "TOO_MANY_REQUESTS",
         500: "INTERNAL_SERVER_ERROR",
-        503: "SERVICE_UNAVAILABLE"
+        503: "SERVICE_UNAVAILABLE",
     }
     error_code = code_map.get(exc.status_code, f"HTTP_{exc.status_code}")
     msg = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
@@ -112,9 +127,9 @@ async def http_exception_handler(request: Request, exc: HTTPException):
                 "code": error_code,
                 "message": msg,
                 "request_id": request_id,
-                "details": exc.detail if not isinstance(exc.detail, str) else None
-            }
-        }
+                "details": exc.detail if not isinstance(exc.detail, str) else None,
+            },
+        },
     )
 
 
@@ -131,9 +146,9 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
                 "code": "VALIDATION_ERROR",
                 "message": "Invalid request parameters or payload format",
                 "request_id": request_id,
-                "details": errors
-            }
-        }
+                "details": errors,
+            },
+        },
     )
 
 
@@ -151,9 +166,9 @@ async def global_exception_handler(request: Request, exc: Exception):
                 "code": "INTERNAL_SERVER_ERROR",
                 "message": msg,
                 "request_id": request_id,
-                "details": None
-            }
-        }
+                "details": None,
+            },
+        },
     )
 
 
@@ -163,22 +178,18 @@ def root():
         "platform": settings.PROJECT_NAME,
         "version": settings.VERSION,
         "docs_url": f"{settings.API_V1_STR}/docs",
-        "api_v1": settings.API_V1_STR
+        "api_v1": settings.API_V1_STR,
     }
 
-# Production React frontend hosting
-from pathlib import Path
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
 
+# Production React frontend hosting
 frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 if (frontend_dist / "index.html").is_file():
-
     app.mount(
         "/assets",
         StaticFiles(directory=frontend_dist / "assets"),
-        name="frontend_assets"
+        name="frontend_assets",
     )
 
     @app.middleware("http")
@@ -193,9 +204,7 @@ if (frontend_dist / "index.html").is_file():
             raise HTTPException(status_code=404, detail="API endpoint not found")
 
         target = (frontend_dist / full_path).resolve()
-
         if target.is_relative_to(frontend_dist.resolve()) and target.is_file():
             return FileResponse(target)
 
         return FileResponse(frontend_dist / "index.html")
-

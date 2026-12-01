@@ -1,25 +1,48 @@
 """
-LogCluster V6.0.0 — Authoritative Centralized Release Manifest
-Phase 34.2 Compliance: Single source of truth for release identities across
-Frontend, Backend, ML Engine, Database Schema, and Worker Architecture.
+LogCluster V6.1.0 — Authoritative Centralized Release Manifest
+Single source of truth for release identities across Frontend, Backend, ML Engine,
+Database Schema, and Worker Architecture.
 """
-from typing import Dict, Any, List
+import os
+import subprocess
+from pathlib import Path
+from typing import Dict, Any
+
+
+def _resolve_git_commit() -> str:
+    env_commit = os.getenv("RENDER_GIT_COMMIT") or os.getenv("GIT_COMMIT")
+    if env_commit:
+        return env_commit[:12]
+    try:
+        repo_root = Path(__file__).resolve().parents[3]
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(repo_root),
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+        ).strip()
+        if out:
+            return out
+    except Exception:
+        pass
+    return "unknown"
+
 
 RELEASE_MANIFEST: Dict[str, Any] = {
     "application_name": "LogCluster",
     "application_tagline": "Observe. Detect. Understand. Investigate. Verify.",
-    "release_version": "6.0.0",
-    "release_name": "LogCluster V6.0.0 Final Verified Enterprise Release",
+    "release_version": "6.1.0",
+    "release_name": "LogCluster V6.1.0 Production Reliability Release",
     "release_channel": "stable",
-    "build_id": "LC-V6-RELEASE-20261127",
-    "build_timestamp": "2026-11-27T02:30:00Z",
-    "git_commit": "1e9fce2",
+    "build_id": "LC-V6.1-RELIABILITY-20261201",
+    "build_timestamp": "2026-12-01T10:30:00Z",
     "api_contract_version": "v1",
-    "backend_version": "6.0.0",
-    "frontend_version": "6.0.0",
-    "ml_engine_version": "6.0.0",
-    "worker_version": "6.0.0",
-    "database_schema_revision": "0005_v6_baseline_isolation",
+    "backend_version": "6.1.0",
+    "frontend_version": "6.1.0",
+    "ml_engine_version": "6.1.0",
+    "worker_version": "6.1.0",
+    "database_schema_revision": "0005_v6_reliability_and_isolation",
     "supported_capabilities": [
         "unsupervised_clustering",
         "k_means",
@@ -44,18 +67,21 @@ RELEASE_MANIFEST: Dict[str, Any] = {
         "unknown_log_pattern_taxonomy",
         "external_application_ingestion",
         "durable_background_jobs",
-        "dynamic_system_diagnostics"
+        "hosted_worker_mode",
+        "dynamic_system_diagnostics",
     ],
     "compatibility": {
         "min_python_version": "3.10.0",
         "min_node_version": "18.0.0",
         "supported_os": ["Windows", "Linux", "macOS"],
         "max_ingest_batch_size": 500,
-        "max_upload_size_mb": 50
-    }
+        "max_upload_size_mb": 50,
+    },
 }
 
 
 def get_release_manifest() -> Dict[str, Any]:
-    """Returns the immutable release manifest."""
-    return RELEASE_MANIFEST
+    """Returns the release manifest with dynamically resolved Git commit."""
+    manifest = dict(RELEASE_MANIFEST)
+    manifest["git_commit"] = _resolve_git_commit()
+    return manifest
