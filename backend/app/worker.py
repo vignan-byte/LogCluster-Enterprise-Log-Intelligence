@@ -50,6 +50,8 @@ class _LeaseRenewalThread(threading.Thread):
                 break
             if not self.worker.running and self.stop_event.is_set():
                 break
+            if self.worker.running:
+                self.worker.register_heartbeat()
             success = self.worker.renew_job_lease(self.job_id)
             if not success:
                 logger.warning(f"Lease renewal thread detected lease loss for job {self.job_id}")
@@ -225,14 +227,14 @@ class LogClusterWorker:
         try:
             now = datetime.utcnow()
             job = db.query(ProcessingJob).filter(ProcessingJob.id == job_id).first()
-            if not job or job.status not in ("QUEUED", "RUNNING"):
+            if not job or job.status != "QUEUED":
                 return None
 
             new_token = (job.fencing_token or 0) + 1
             lease_expires = now + timedelta(seconds=self.lease_duration_sec)
             rows_updated = db.query(ProcessingJob).filter(
                 ProcessingJob.id == job_id,
-                ProcessingJob.status.in_(["QUEUED", "RUNNING"])
+                ProcessingJob.status == "QUEUED"
             ).update({
                 ProcessingJob.status: "RUNNING",
                 ProcessingJob.worker_id: self.worker_id,
@@ -481,8 +483,8 @@ class LogClusterWorker:
 
     def run_single_job(self, job_id: str):
         """Executes a single specific job (used in synchronous or test modes)."""
-        self.register_heartbeat()
-        self.execute_job(job_id)
+        if self.acquire_specific_job(job_id):
+            self.execute_job(job_id)
 
 def main():
     worker = LogClusterWorker()
