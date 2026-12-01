@@ -48,10 +48,10 @@ def get_system_info(db: Session = Depends(get_db)):
     worker_online = False
     worker_detail = "embedded_worker"
     try:
-        hb = db.query(WorkerHeartbeat).filter(WorkerHeartbeat.last_heartbeat >= cutoff).first()
+        hb = db.query(WorkerHeartbeat).filter(WorkerHeartbeat.status == "ACTIVE", WorkerHeartbeat.last_heartbeat >= cutoff).first()
         if hb:
             worker_online = True
-            worker_detail = f"standalone_worker (PID {hb.pid})"
+            worker_detail = f"{'hosted_worker' if os.getenv('LOGCLUSTER_HOSTED_WORKER') == '1' else 'standalone_worker'} (PID {hb.pid})"
     except Exception:
         pass
 
@@ -62,7 +62,8 @@ def get_system_info(db: Session = Depends(get_db)):
     except Exception:
         pass
 
-    overall_status = "HEALTHY" if (db_ok and (worker_online or True)) else "DEGRADED"
+    hosted = os.getenv("LOGCLUSTER_HOSTED_WORKER") == "1"
+    overall_status = "HEALTHY" if db_ok and (worker_online or not hosted) else "DEGRADED"
 
     return {
         "application_name": manifest["application_name"],
@@ -85,7 +86,7 @@ def get_system_info(db: Session = Depends(get_db)):
             "python_version": sys.version.split()[0],
             "database_connected": db_ok,
             "database_dialect": db_dialect,
-            "worker_status": "ONLINE" if worker_online else "FALLBACK",
+            "worker_status": "ONLINE" if worker_online else ("OFFLINE" if hosted else "FALLBACK"),
             "worker_mode": worker_detail,
             "active_background_jobs": active_jobs,
             "process_id": os.getpid()
@@ -183,9 +184,9 @@ def run_system_diagnostics(db: Session = Depends(get_db)):
             results.append({
                 "subsystem": "Background Processing",
                 "component": "Embedded Worker Thread",
-                "status": "HEALTHY",
-                "metric": "In-Process Fallback Active",
-                "details": "Jobs execute asynchronously via local thread pool"
+                "status": "DEGRADED" if os.getenv("LOGCLUSTER_HOSTED_WORKER") == "1" else "HEALTHY",
+                "metric": "No recent worker heartbeat" if os.getenv("LOGCLUSTER_HOSTED_WORKER") == "1" else "Local fallback configured",
+                "details": "Worker heartbeat not detected; execution is not verified"
             })
     except Exception as e:
         results.append({
