@@ -1,3 +1,4 @@
+import os
 import uuid
 import json
 import logging
@@ -47,12 +48,7 @@ class JobService:
         Checks active records in the database.
         """
         target_ds = dataset_id or "system"
-        with cls._active_lock:
-            existing = cls._active_tasks.get((target_ds, job_type))
-            if existing:
-                raise JobConflictError(
-                    f"A {job_type} job ({existing}) is currently in progress for dataset '{target_ds}'."
-                )
+        # Durable database state is authoritative; cached entries may be stale.
 
         db = SessionLocal()
         try:
@@ -111,11 +107,11 @@ class JobService:
             db.close()
 
         # If dedicated worker process is NOT active, dispatch to embedded worker runner
-        if not cls.is_worker_active():
+        if os.getenv("LOGCLUSTER_HOSTED_WORKER") != "1" and not cls.is_worker_active():
             def run_embedded():
                 from app.worker import LogClusterWorker
                 try:
-                    worker = LogClusterWorker(worker_id="embedded-worker")
+                    worker = LogClusterWorker()
                     worker.run_single_job(job_id)
                 finally:
                     with cls._active_lock:
