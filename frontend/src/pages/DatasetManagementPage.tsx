@@ -15,6 +15,7 @@ export const DatasetManagementPage: React.FC<DatasetManagementPageProps> = ({ on
   const [uploadSuccess, setUploadSuccess] = useState<string>('');
   const [customName, setCustomName] = useState<string>('');
   const [dragActive, setDragActive] = useState<boolean>(false);
+  const [maxUploadMb, setMaxUploadMb] = useState<number>(25);
 
   const loadDatasets = () => {
     api.getDatasets()
@@ -24,6 +25,11 @@ export const DatasetManagementPage: React.FC<DatasetManagementPageProps> = ({ on
 
   useEffect(() => {
     loadDatasets();
+    api.getSettings()
+      .then((s) => {
+        if (s?.max_upload_size_mb) setMaxUploadMb(Number(s.max_upload_size_mb));
+      })
+      .catch(() => {});
   }, []);
 
   const handleFileUpload = async (file: File) => {
@@ -76,10 +82,10 @@ export const DatasetManagementPage: React.FC<DatasetManagementPageProps> = ({ on
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-100 tracking-tight flex items-center gap-2">
+          <h1 className="text-xl font-bold text-slate-100 tracking-tight flex items-center gap-2">
             <Database className="w-5 h-5 text-blue-400" />
             <span>Dataset Management</span>
-          </h2>
+          </h1>
           <p className="text-xs text-slate-400 mt-1">
             Ingest, parse, and maintain log collections. Supported formats: .log, .txt, .json, .jsonl, .csv.
           </p>
@@ -144,7 +150,7 @@ export const DatasetManagementPage: React.FC<DatasetManagementPageProps> = ({ on
               Drag & drop your log file here, or <span className="text-blue-400 underline">browse files</span>
             </p>
             <p className="text-[11px] text-slate-500">
-              Plain text logs, JSON Lines, Apache/Nginx combined access, CSV (Max size 50 MB)
+              Plain text logs, JSON Lines, Apache/Nginx combined access, CSV (Max size {maxUploadMb} MB)
             </p>
           </div>
         </div>

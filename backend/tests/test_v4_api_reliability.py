@@ -8,8 +8,10 @@ from app.models.log_record import LogRecord
 from app.models.experiment import MLExperiment
 from app.models.versioned_results import ClusterAssignment, AnomalyResult, ProjectionResult
 from app.models.job import ProcessingJob
+from auth_helper import authenticate_client
 
 client = TestClient(app)
+authenticate_client(client)
 
 
 def test_request_id_middleware_generates_header():

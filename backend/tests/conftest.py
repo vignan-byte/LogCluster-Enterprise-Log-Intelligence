@@ -5,10 +5,13 @@ import atexit
 import tempfile
 from pathlib import Path
 
-# Add backend directory to sys.path
+# Add backend and tests directory to sys.path
 backend_dir = Path(__file__).resolve().parent.parent
+tests_dir = Path(__file__).resolve().parent
 if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
+if str(tests_dir) not in sys.path:
+    sys.path.insert(0, str(tests_dir))
 
 # Isolate all automated tests from any local development/production SQLite database
 _TEST_TMP_DIR = tempfile.mkdtemp(prefix="logcluster_test_db_")
@@ -20,6 +23,7 @@ _COMMERCE_DB_PATH = os.path.join(_TEST_TMP_DIR, "nexus_commerce_test.db")
 os.environ["DATABASE_URL"] = _TEST_DB_URL
 os.environ["NEXUS_COMMERCE_DB_URL"] = f"sqlite:///{_COMMERCE_DB_PATH.replace(os.sep, '/')}"
 os.environ.setdefault("LOGCLUSTER_HOSTED_WORKER", "0")
+os.environ.setdefault("LOGCLUSTER_INGEST_API_KEYS", "test-ingest-key-v62")
 
 from app.db.migrations import run_db_migrations  # noqa: E402
 from app.db.session import engine  # noqa: E402

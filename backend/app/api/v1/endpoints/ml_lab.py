@@ -10,7 +10,10 @@ from sklearn.decomposition import TruncatedSVD
 from sklearn.metrics import silhouette_score, davies_bouldin_score
 
 from app.db.session import get_db
+from app.models.dataset import Dataset
 from app.models.log_record import LogRecord
+from app.models.user import UserAccount
+from app.core.security import assert_dataset_read_access, get_optional_user
 from app.ml.preprocessing.cleaner import LogCleaner
 from app.ml.advisory.model_advisor import ModelAdvisor
 from app.services.nexus_demo_service import NexusDemoService
@@ -35,6 +38,7 @@ DEFAULT_SAMPLE_LOGS = [
 def inspect_ml_pipeline(
     custom_logs: Optional[List[str]] = Body(None),
     dataset_id: Optional[str] = Query(None),
+    user: Optional[UserAccount] = Depends(get_optional_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -46,6 +50,8 @@ def inspect_ml_pipeline(
     logs_to_process = custom_logs or []
 
     if not logs_to_process and dataset_id:
+        ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+        assert_dataset_read_access(ds, user)
         records = db.query(LogRecord).filter(LogRecord.dataset_id == dataset_id).limit(50).all()
         logs_to_process = [r.message for r in records]
 
@@ -274,6 +280,7 @@ def calculate_pairwise_similarity(
 def analyze_and_recommend(
     custom_logs: Optional[List[str]] = Body(None),
     dataset_id: Optional[str] = Query(None),
+    user: Optional[UserAccount] = Depends(get_optional_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -283,6 +290,8 @@ def analyze_and_recommend(
     texts = custom_logs or []
 
     if not texts and dataset_id:
+        ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+        assert_dataset_read_access(ds, user)
         records = db.query(LogRecord).filter(LogRecord.dataset_id == dataset_id).limit(1000).all()
         texts = [r.message for r in records]
 
@@ -302,6 +311,7 @@ def mine_association_rules(
     window_size: int = Query(default=5, ge=2, le=20),
     min_support: float = Query(default=0.08, ge=0.01, le=1.0),
     min_confidence: float = Query(default=0.40, ge=0.05, le=1.0),
+    user: Optional[UserAccount] = Depends(get_optional_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -313,6 +323,8 @@ def mine_association_rules(
 
     texts: List[str] = custom_logs or []
     if not texts and dataset_id:
+        ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+        assert_dataset_read_access(ds, user)
         records = db.query(LogRecord).filter(LogRecord.dataset_id == dataset_id).order_by(LogRecord.line_number.asc()).limit(500).all()
         texts = [f"[{r.service}] {LogCleaner.extract_template(r.message)}" for r in records]
 

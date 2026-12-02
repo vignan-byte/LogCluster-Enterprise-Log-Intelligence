@@ -89,3 +89,23 @@ npm run dev
 | **API ReDoc** | `http://127.0.0.1:8000/api/v1/redoc` | Alternative API reference |
 | **Liveness Probe** | `http://127.0.0.1:8000/api/v1/health` | Returns service status and algorithms |
 | **Readiness Probe** | `http://127.0.0.1:8000/api/v1/ready` | Verifies DB latency, storage writeability, worker status |
+
+---
+
+## 6. V6.2.0 Production Render Free Configuration & Database Upgrade
+
+### Required / Recommended Environment Variables (`render.yaml` & `Dockerfile`)
+- Runtime & Worker: `VERSION=6.2.0`, `LOGCLUSTER_HOSTED_WORKER=1`, `LOGCLUSTER_DEMO_MODE=1`, `MAX_UPLOAD_SIZE_BYTES=5242880`
+- Single-Thread BLAS (512 MB guard): `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `NUMBA_NUM_THREADS=1`
+- Production Security Secrets (configure in Render Dashboard Environment):
+  - `LOGCLUSTER_SECRET_KEY` (or `LOGCLUSTER_JWT_SECRET`): 32+ byte random signing secret for HS256 JWT tokens
+  - `LOGCLUSTER_ADMIN_EMAIL` / `LOGCLUSTER_ADMIN_PASSWORD`: initial ADMIN account credentials
+  - `LOGCLUSTER_INGEST_API_KEYS`: pre-provisioned ingestion keys for `X-API-Key` header validation
+
+### Populated Database Migration (`0005` -> `0006`) & Safe Rollback
+```bash
+cd backend
+python -m alembic upgrade head                        # Upgrades safely to 0006_v62_security_and_isolation
+python -m alembic downgrade 0005_v6_reliability_and_isolation   # Non-destructive rollback preserving datasets
+```
+Pre-existing V6.1.0 datasets retain `owner_id` / `is_public_demo` defaults during `0006` upgrade without table drops or record loss (verified by `test_v62_populated_v61_to_v62_migration_and_rollback`).

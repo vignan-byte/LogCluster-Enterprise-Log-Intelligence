@@ -7,8 +7,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, HTTPException, Header, status
-
+from fastapi import APIRouter, Depends
+from app.core.security import verify_ingest_auth
 from app.services.live_ingest_service import LiveIngestService
 from app.ml.preprocessing.parser import normalize_severity, extract_service, parse_iso_or_common_date
 
@@ -63,8 +63,8 @@ def _process_event(ev: ExternalLogEvent) -> Dict[str, Any]:
 
 
 @router.post("/logs")
-def ingest_single_log(event: ExternalLogEvent, x_api_key: Optional[str] = Header(None)):
-    """Ingests a single structured log event into the real-time stream."""
+def ingest_single_log(event: ExternalLogEvent, _auth: Dict[str, Any] = Depends(verify_ingest_auth)):
+    """Ingests a single structured log event into the real-time stream (requires valid X-API-Key or Bearer auth)."""
     rec = _process_event(event)
     return {
         "status": "ACCEPTED",
@@ -76,8 +76,8 @@ def ingest_single_log(event: ExternalLogEvent, x_api_key: Optional[str] = Header
 
 
 @router.post("/logs/batch")
-def ingest_batch_logs(batch: BatchIngestRequest, x_api_key: Optional[str] = Header(None)):
-    """Ingests an array of up to 500 log events into the real-time stream."""
+def ingest_batch_logs(batch: BatchIngestRequest, _auth: Dict[str, Any] = Depends(verify_ingest_auth)):
+    """Ingests an array of up to 500 log events into the real-time stream (requires valid X-API-Key or Bearer auth)."""
     ingested = []
     for ev in batch.events:
         rec = _process_event(ev)

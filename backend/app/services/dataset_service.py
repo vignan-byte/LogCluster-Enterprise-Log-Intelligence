@@ -28,7 +28,9 @@ class DatasetService:
         original_filename: str,
         file_path: str,
         file_size: int,
-        format_type: str = "auto"
+        format_type: str = "auto",
+        owner_id: Optional[str] = None,
+        is_public_demo: bool = False,
     ) -> Dataset:
         dataset = Dataset(
             name=name,
@@ -36,12 +38,54 @@ class DatasetService:
             file_path=file_path,
             file_size_bytes=file_size,
             format_type=format_type,
+            owner_id=owner_id,
+            is_public_demo=is_public_demo,
             status=DatasetStatus.PENDING.value
         )
         db.add(dataset)
         db.commit()
         db.refresh(dataset)
         return dataset
+
+    @classmethod
+    def _build_record_from_parsed(
+        cls,
+        dataset_id: str,
+        line_idx: int,
+        parsed: Any,
+        seen_hashes: set,
+    ) -> tuple[LogRecord, bool, bool]:
+        is_malformed = bool(parsed.is_malformed)
+        content_hash = hash((parsed.message or "").strip().lower())
+        is_dup = content_hash in seen_hashes
+        if not is_dup:
+            seen_hashes.add(content_hash)
+        record = LogRecord(
+            dataset_id=dataset_id,
+            line_number=line_idx,
+            raw_text=parsed.raw_text,
+            cleaned_text=parsed.cleaned_text,
+            template=parsed.template,
+            timestamp=parsed.timestamp,
+            timestamp_str=parsed.timestamp_str,
+            level=parsed.level,
+            source=parsed.source,
+            service=parsed.service,
+            message=parsed.message,
+            is_duplicate=is_dup,
+        )
+        return record, is_malformed, is_dup
+
+    @staticmethod
+    def _is_csv_header_row(row: List[str]) -> bool:
+        header_tokens = {
+            "timestamp", "time", "date", "datetime", "@timestamp", "ts",
+            "level", "severity", "log_level", "status",
+            "service", "service_name", "app", "component", "source", "host",
+            "message", "msg", "log", "event",
+        }
+        normalized = [c.strip().lower() for c in row if c.strip()]
+        return len(normalized) >= 2 and sum(1 for c in normalized if c in header_tokens) >= 2
 
     @classmethod
     def ingest_file(
@@ -52,100 +96,169 @@ class DatasetService:
         progress_callback: Optional[Callable[[int, str], None]] = None
     ) -> Dataset:
         """
-        Parses and stores records in batches with full error accounting.
+        Parses and stores records in batches with full format awareness (LOG, TXT, CSV, JSON array/object, JSONL)
+        and accurate malformed/duplicate accounting.
         """
+        from app.ml.preprocessing.parser import CSVLogParser, JSONLogParser
+        import csv as py_csv
+        import io as py_io
+
         if progress_callback:
             progress_callback(5, "Validating storage file")
         dataset.status = DatasetStatus.PARSING.value
         db.commit()
-        
+
         file_path = Path(dataset.file_path)
         if not file_path.exists():
             dataset.status = DatasetStatus.ERROR.value
-            dataset.error_message = f"File not found on storage: {dataset.file_path}"
+            dataset.error_message = "File not found on storage"
             db.commit()
             return dataset
 
         try:
-            # 1. Read first sample lines for format detection
-            sample_lines = []
-            with open(file_path, "r", encoding="utf-8-sig", errors="replace") as f:
-                for _ in range(30):
-                    line = f.readline()
-                    if not line:
-                        break
-                    if line.strip():
-                        sample_lines.append(line.lstrip("\ufeff"))
-                        
-            parser, detected_format = AutoDetectParser.get_parser(sample_lines)
-            dataset.format_type = detected_format
-            
-            # 2. Parse file line by line
+            raw_content = file_path.read_text(encoding="utf-8-sig", errors="replace")
+            stripped_content = raw_content.lstrip("\ufeff").strip()
+            if not stripped_content:
+                dataset.status = DatasetStatus.ERROR.value
+                dataset.error_message = "File is empty or contains only whitespace."
+                db.commit()
+                return dataset
+
+            ext = Path(dataset.original_filename or str(file_path)).suffix.lower()
+            sample_lines = [ln.lstrip("\ufeff") for ln in stripped_content.splitlines()[:30] if ln.strip()]
+
             total_lines = 0
             parsed_count = 0
             malformed_count = 0
             duplicate_count = 0
-            malformed_details = []
-            seen_hashes = set()
-            records_batch = []
-            
-            with open(file_path, "r", encoding="utf-8-sig", errors="replace") as f:
-                for line_idx, raw_line in enumerate(f, start=1):
+            malformed_details: List[Dict[str, Any]] = []
+            seen_hashes: set = set()
+            records_batch: List[LogRecord] = []
+            detected_format = "standard"
+
+            def flush_batch(force: bool = False):
+                if len(records_batch) >= batch_size or (force and records_batch):
+                    db.bulk_save_objects(records_batch)
+                    db.commit()
+                    records_batch.clear()
+                    if progress_callback and not force:
+                        pct = min(85, 15 + int((total_lines / max(total_lines + batch_size, 1)) * 70))
+                        progress_callback(pct, f"Persisted {total_lines} parsed log records")
+
+            # 1. Whole-document JSON array / wrapper / object handling
+            json_doc_items: Optional[List[Any]] = None
+            if ext == ".json" or stripped_content.startswith("["):
+                try:
+                    loaded = json.loads(stripped_content)
+                    if isinstance(loaded, list):
+                        json_doc_items = loaded
+                    elif isinstance(loaded, dict):
+                        for container_key in ("logs", "records", "events", "items"):
+                            if isinstance(loaded.get(container_key), list):
+                                json_doc_items = loaded[container_key]
+                                break
+                        if json_doc_items is None:
+                            json_doc_items = [loaded]
+                    detected_format = "json"
+                except json.JSONDecodeError:
+                    if ext == ".json":
+                        # Fall back to NDJSON line parsing with strict JSONLogParser so malformed lines are counted
+                        detected_format = "json"
+                        json_parser = JSONLogParser()
+                        for line_idx, raw_line in enumerate(stripped_content.splitlines(), start=1):
+                            line_str = raw_line.lstrip("\ufeff").strip()
+                            if not line_str:
+                                continue
+                            total_lines += 1
+                            parsed = json_parser.parse_line(line_str, line_idx)
+                            rec, is_mal, is_dup = cls._build_record_from_parsed(dataset.id, line_idx, parsed, seen_hashes)
+                            if is_mal:
+                                malformed_count += 1
+                                if len(malformed_details) < 50:
+                                    malformed_details.append({
+                                        "line": line_idx,
+                                        "raw": LogCleaner.redact_secrets(line_str[:120]),
+                                        "reason": parsed.error_reason,
+                                    })
+                            else:
+                                parsed_count += 1
+                            if is_dup:
+                                duplicate_count += 1
+                            records_batch.append(rec)
+                            flush_batch(False)
+                        flush_batch(True)
+                        json_doc_items = []
+
+            if json_doc_items is not None and len(json_doc_items) > 0:
+                json_parser = JSONLogParser()
+                for idx, item in enumerate(json_doc_items, start=1):
                     total_lines += 1
-                    line_str = raw_line.lstrip("\ufeff").rstrip("\r\n")
-                    if not line_str.strip():
-                        continue
-                    
-                    parsed = parser.parse_line(line_str, line_idx)
-                    
-                    if parsed.is_malformed:
+                    item_str = json.dumps(item) if isinstance(item, dict) else str(item)
+                    parsed = json_parser.parse_line(item_str, idx)
+                    rec, is_mal, is_dup = cls._build_record_from_parsed(dataset.id, idx, parsed, seen_hashes)
+                    if is_mal:
                         malformed_count += 1
                         if len(malformed_details) < 50:
                             malformed_details.append({
-                                "line": line_idx,
-                                "raw": LogCleaner.redact_secrets(line_str[:120]),
-                                "reason": parsed.error_reason
+                                "line": idx,
+                                "raw": LogCleaner.redact_secrets(item_str[:120]),
+                                "reason": parsed.error_reason,
                             })
                     else:
                         parsed_count += 1
-                    
-                    # Deduplication check
-                    content_hash = hash(parsed.message.strip().lower())
-                    is_dup = content_hash in seen_hashes
                     if is_dup:
                         duplicate_count += 1
+                    records_batch.append(rec)
+                    flush_batch(False)
+                flush_batch(True)
+
+            elif json_doc_items is None:
+                parser, detected_format = AutoDetectParser.get_parser(sample_lines)
+                if ext == ".csv":
+                    detected_format = "csv"
+                    if not isinstance(parser, CSVLogParser):
+                        parser = CSVLogParser()
+                elif ext == ".jsonl":
+                    detected_format = "json"
+                    if not isinstance(parser, JSONLogParser):
+                        parser = JSONLogParser()
+
+                lines_iter = stripped_content.splitlines()
+                start_data_idx = 1
+                if detected_format == "csv" and lines_iter:
+                    try:
+                        first_row = next(py_csv.reader(py_io.StringIO(lines_iter[0])))
+                        if cls._is_csv_header_row(first_row):
+                            parser = CSVLogParser(header=first_row)
+                            lines_iter = lines_iter[1:]
+                            start_data_idx = 1
+                    except Exception:
+                        pass
+
+                for offset_idx, raw_line in enumerate(lines_iter, start=start_data_idx):
+                    line_str = raw_line.lstrip("\ufeff").rstrip("\r\n")
+                    if not line_str.strip():
+                        continue
+                    total_lines += 1
+                    parsed = parser.parse_line(line_str, offset_idx)
+                    rec, is_mal, is_dup = cls._build_record_from_parsed(dataset.id, offset_idx, parsed, seen_hashes)
+                    if is_mal:
+                        malformed_count += 1
+                        if len(malformed_details) < 50:
+                            malformed_details.append({
+                                "line": offset_idx,
+                                "raw": LogCleaner.redact_secrets(line_str[:120]),
+                                "reason": parsed.error_reason,
+                            })
                     else:
-                        seen_hashes.add(content_hash)
-                        
-                    record = LogRecord(
-                        dataset_id=dataset.id,
-                        line_number=line_idx,
-                        raw_text=parsed.raw_text,
-                        cleaned_text=parsed.cleaned_text,
-                        template=parsed.template,
-                        timestamp=parsed.timestamp,
-                        timestamp_str=parsed.timestamp_str,
-                        level=parsed.level,
-                        source=parsed.source,
-                        service=parsed.service,
-                        message=parsed.message,
-                        is_duplicate=is_dup
-                    )
-                    records_batch.append(record)
-                    
-                    if len(records_batch) >= batch_size:
-                        db.bulk_save_objects(records_batch)
-                        db.commit()
-                        records_batch.clear()
-                        if progress_callback:
-                            pct = min(85, 15 + int((total_lines / max(total_lines + batch_size, 1)) * 70))
-                            progress_callback(pct, f"Persisted {total_lines} parsed log records")
+                        parsed_count += 1
+                    if is_dup:
+                        duplicate_count += 1
+                    records_batch.append(rec)
+                    flush_batch(False)
+                flush_batch(True)
 
-            if records_batch:
-                db.bulk_save_objects(records_batch)
-                db.commit()
-                records_batch.clear()
-
+            dataset.format_type = detected_format
             dataset.total_lines = total_lines
             dataset.parsed_count = parsed_count
             dataset.malformed_count = malformed_count
@@ -215,7 +328,9 @@ class DatasetService:
                 original_filename=filename,
                 file_path=str(dest_path),
                 file_size=file_size,
-                format_type=fmt
+                format_type=fmt,
+                owner_id=None,
+                is_public_demo=True,
             )
             dataset = cls.ingest_file(db, dataset)
             created_datasets.append(dataset)
@@ -291,12 +406,21 @@ class DatasetService:
             
         # Delete associated records, experiments, jobs, and investigation artifacts
         from app.models.job import ProcessingJob
-        from app.models.versioned_results import InvestigationNote, IncidentCandidate
+        from app.models.baseline import BehaviorBaseline
+        from app.models.versioned_results import (
+            InvestigationNote, IncidentCandidate, ClusterAssignment, AnomalyResult, ProjectionResult
+        )
+        from app.services.behavior_service import BehaviorService
+        db.query(ClusterAssignment).filter(ClusterAssignment.dataset_id == dataset_id).delete()
+        db.query(AnomalyResult).filter(AnomalyResult.dataset_id == dataset_id).delete()
+        db.query(ProjectionResult).filter(ProjectionResult.dataset_id == dataset_id).delete()
         db.query(LogRecord).filter(LogRecord.dataset_id == dataset_id).delete()
         db.query(MLExperiment).filter(MLExperiment.dataset_id == dataset_id).delete()
         db.query(ProcessingJob).filter(ProcessingJob.dataset_id == dataset_id).delete()
         db.query(InvestigationNote).filter(InvestigationNote.dataset_id == dataset_id).delete()
         db.query(IncidentCandidate).filter(IncidentCandidate.dataset_id == dataset_id).delete()
+        db.query(BehaviorBaseline).filter(BehaviorBaseline.dataset_id == dataset_id).delete()
+        BehaviorService.clear_cache(dataset_id)
         
         # Remove file from disk safely if inside uploads dir
         try:

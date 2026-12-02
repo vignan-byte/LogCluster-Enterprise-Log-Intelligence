@@ -165,10 +165,10 @@ export const AnomalyDetectionPage: React.FC<AnomalyDetectionPageProps> = ({ acti
     <div className="space-y-6">
       {/* Page Header */}
       <div>
-        <h2 className="text-xl font-bold text-slate-100 tracking-tight flex items-center gap-2">
+        <h1 className="text-xl font-bold text-slate-100 tracking-tight flex items-center gap-2">
           <AlertTriangle className="w-5 h-5 text-rose-400" />
           <span>Anomaly Detection Center</span>
-        </h2>
+        </h1>
         <p className="text-xs text-slate-400 mt-1">
           Detect rare operational failures, malicious requests, and atypical event sequences using unsupervised tree and density algorithms.
         </p>

@@ -1,15 +1,24 @@
 import json
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from app.core.security import (
+    assert_dataset_read_access,
+    assert_dataset_write_access,
+    get_current_user,
+    get_optional_user,
+)
 from app.db.session import get_db
 from app.models.log_record import LogRecord
 from app.models.experiment import MLExperiment
 from app.models.dataset import Dataset
+from app.models.user import UserAccount
 from app.schemas.anomaly import AnomalyDetectionRequest
 from app.services.ml_service import MLService
 from app.services.job_service import JobService, JobConflictError
+from app.ml.resource_limits import validate_anomaly_request_limits, get_max_dataset_records_for_ml
 
 router = APIRouter()
 
@@ -19,12 +28,21 @@ def run_anomaly_detection(
     dataset_id: str,
     req: AnomalyDetectionRequest,
     background: bool = Query(False, description="Execute asynchronously in background"),
+    user: UserAccount = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+    assert_dataset_write_access(ds, user)
+    try:
+        validate_anomaly_request_limits(req)
+        max_rows = get_max_dataset_records_for_ml()
+        if (ds.parsed_count or 0) > max_rows:
+            raise ValueError(
+                f"Dataset has {ds.parsed_count} logs exceeding server limit of {max_rows} logs for anomaly detection."
+            )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if background:
-        ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
-        if not ds:
-            raise HTTPException(status_code=404, detail=f"Dataset '{dataset_id}' not found")
         try:
             job_id = JobService.submit_task(
                 job_type="ANOMALY_DETECTION",
@@ -56,8 +74,11 @@ def run_anomaly_detection(
 def get_top_anomalies(
     dataset_id: str,
     limit: int = Query(50, ge=5, le=200),
+    user: Optional[UserAccount] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
+    ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+    assert_dataset_read_access(ds, user)
     anomalies = db.query(LogRecord).filter(
         LogRecord.dataset_id == dataset_id,
         LogRecord.is_anomaly == True,

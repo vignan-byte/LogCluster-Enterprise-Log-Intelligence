@@ -1,19 +1,22 @@
 from typing import List, Tuple, Optional, Dict, Any
+from collections import OrderedDict
+import numpy as np
 import scipy.sparse as sp
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.preprocessing import normalize
-import hashlib
 
 class LogFeatureExtractor:
     """
-    Extracts sparse TF-IDF feature representations supporting:
+    Extracts sparse float32 TF-IDF feature representations supporting:
     1. Word n-grams (standard lexical tokens)
     2. Character n-grams (sub-word fragments, robust against obfuscation)
     3. Template-based TF-IDF (focusing purely on structural syntax)
-    
-    Includes in-memory feature artifact caching to eliminate redundant vectorization.
+
+    Includes bounded in-memory feature artifact caching to eliminate redundant vectorization
+    without unbounded heap retention.
     """
-    _cache: Dict[str, Tuple[sp.csr_matrix, List[str]]] = {}
+    _cache: "OrderedDict[str, Tuple[sp.csr_matrix, List[str]]]" = OrderedDict()
+    _MAX_CACHE_ENTRIES: int = 2
 
     def __init__(
         self,
@@ -32,7 +35,8 @@ class LogFeatureExtractor:
                 max_features=self.max_features,
                 analyzer="char_wb",
                 ngram_range=self.ngram_range,
-                sublinear_tf=self.sublinear_tf
+                sublinear_tf=self.sublinear_tf,
+                dtype=np.float32,
             )
         else:
             self.ngram_range = ngram_range or (1, 2)
@@ -42,7 +46,8 @@ class LogFeatureExtractor:
                 ngram_range=self.ngram_range,
                 sublinear_tf=self.sublinear_tf,
                 token_pattern=r'(?u)\b[a-zA-Z0-9_\-\*<>]+\b',
-                stop_words='english'
+                stop_words='english',
+                dtype=np.float32,
             )
 
         self.is_fitted = False
@@ -55,6 +60,7 @@ class LogFeatureExtractor:
             full_key = f"{cache_key}_{self.feature_type}_{self.max_features}"
             if full_key in self._cache:
                 X_cached, features_cached = self._cache[full_key]
+                self._cache.move_to_end(full_key)
                 self.is_fitted = True
                 self._feature_names = features_cached
                 return X_cached
@@ -66,6 +72,8 @@ class LogFeatureExtractor:
 
         if cache_key:
             full_key = f"{cache_key}_{self.feature_type}_{self.max_features}"
+            while len(self._cache) >= self._MAX_CACHE_ENTRIES:
+                self._cache.popitem(last=False)
             self._cache[full_key] = (X_norm, self._feature_names)
 
         return X_norm

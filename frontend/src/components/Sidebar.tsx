@@ -109,7 +109,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onClose })
               <Network className="w-5 h-5" />
             </div>
             <div>
-              <span className="font-bold text-sm tracking-tight text-white block">LogCluster V6.1</span>
+              <span className="font-bold text-sm tracking-tight text-white block">LogCluster V6.2</span>
               <span className="text-[10px] text-cyan-400 font-semibold tracking-wide uppercase block">Enterprise SRE</span>
             </div>
           </div>
@@ -175,7 +175,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onClose })
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
             <span>INT396 Unsupervised ML</span>
           </div>
-          <p className="text-[10px] text-slate-500">Autonomous Enterprise Platform • V6.1.0</p>
+          <p className="text-[10px] text-slate-500">Autonomous Enterprise Platform • V6.2.0</p>
         </div>
       </aside>
     </>

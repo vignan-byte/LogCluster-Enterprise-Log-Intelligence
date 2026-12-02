@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, useOutletContext } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useOutletContext } from 'react-router-dom';
 import { AppLayout } from './layouts/AppLayout';
 
 // V4 Pages
@@ -110,6 +110,7 @@ export default function App() {
           <Route index element={<MissionControlRoute />} />
           <Route path="mission-control" element={<MissionControlRoute />} />
           <Route path="commerce" element={<NexusCommercePage />} />
+          <Route path="nexus-commerce" element={<Navigate to="/commerce" replace />} />
           <Route path="replay" element={<IncidentReplayRoute />} />
           <Route path="overview" element={<OverviewRoute />} />
           <Route path="live-stream" element={<LiveStreamRoute />} />

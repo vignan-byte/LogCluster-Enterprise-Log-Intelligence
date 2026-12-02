@@ -47,14 +47,15 @@ class HierarchicalClusterer:
         if n_samples < 2:
             raise ValueError("Hierarchical clustering requires at least 2 log records.")
 
-        # CRITICAL MEMORY FIX: Subsample sparse matrix BEFORE dense conversion!
-        is_sampled = n_samples > self.max_samples
+        # CRITICAL MEMORY FIX: Enforce <=1500 ceiling and cast float32 AFTER subsampling sparse matrix
+        effective_max = min(int(self.max_samples), 1500)
+        is_sampled = n_samples > effective_max
         if is_sampled:
-            np.random.seed(42)
-            eval_indices = np.random.choice(n_samples, size=self.max_samples, replace=False)
+            rng = np.random.RandomState(42)
+            eval_indices = rng.choice(n_samples, size=effective_max, replace=False)
             eval_sparse = X[eval_indices]
             eval_records = [log_records[i] for i in eval_indices]
-            evaluated_count = self.max_samples
+            evaluated_count = effective_max
         else:
             eval_indices = np.arange(n_samples)
             eval_sparse = X
@@ -69,12 +70,19 @@ class HierarchicalClusterer:
                 linkage=self.linkage
             )
 
-        # Convert ONLY the sampled subset to dense representation
-        eval_dense = eval_sparse.toarray() if sp.issparse(eval_sparse) else eval_sparse
+        # Convert ONLY the sampled subset to float32 dense representation
+        eval_dense = (
+            eval_sparse.toarray().astype(np.float32, copy=False)
+            if sp.issparse(eval_sparse)
+            else np.asarray(eval_sparse, dtype=np.float32)
+        )
 
         # Fit model on evaluated sample
         sub_labels = self.model.fit_predict(eval_dense)
         duration_ms = (time.time() - start_time) * 1000.0
+
+        # Real dendrogram generation for sample
+        dendrogram_data = self._generate_dendrogram_data(eval_dense, eval_records)
 
         # Build full status and label tracking:
         full_labels = [None] * n_samples
@@ -90,9 +98,6 @@ class HierarchicalClusterer:
             sub_labels,
             metric=self.metric
         )
-
-        # Real dendrogram generation for sample
-        dendrogram_data = self._generate_dendrogram_data(eval_dense, eval_records)
 
         # Cluster summaries & representative medoids
         cluster_summaries = []

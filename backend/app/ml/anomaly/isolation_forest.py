@@ -18,7 +18,7 @@ class IsolationForestDetector:
             contamination=self.contamination,
             n_estimators=self.n_estimators,
             random_state=self.random_state,
-            n_jobs=-1
+            n_jobs=1
         )
 
     def fit_predict(

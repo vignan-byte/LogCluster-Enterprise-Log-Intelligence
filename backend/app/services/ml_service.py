@@ -19,6 +19,12 @@ from app.ml.anomaly.isolation_forest import IsolationForestDetector
 from app.ml.anomaly.local_outlier_factor import LOFDetector
 from app.ml.anomaly.context_analyzer import LogContextAnalyzer
 from app.ml.reduction.reducer import DimensionalityReducer
+from app.ml.resource_limits import (
+    validate_clustering_request_limits,
+    validate_anomaly_request_limits,
+    validate_visualization_request_limits,
+    get_max_dataset_records_for_ml,
+)
 from app.schemas.clustering import (
     ClusteringRequest,
     ClusteringResponse,
@@ -31,9 +37,9 @@ from app.schemas.visualization import VisualizationRequest, VisualizationRespons
 from app.schemas.experiment import ComparisonMatrixResponse, ComparisonItem, ActivateExperimentResponse
 
 class MLService:
-    # LRU feature cache to prevent redundant re-vectorization and bound memory usage
+    # Bounded LRU feature cache to prevent redundant re-vectorization and cap heap memory
     _feature_cache: "OrderedDict[Tuple[str, str, int, int], Tuple[Any, List[str]]]" = OrderedDict()
-    _MAX_CACHE_SIZE: int = 5
+    _MAX_CACHE_SIZE: int = 2
 
     @staticmethod
     def get_dataset_fingerprint(records: List[LogRecord]) -> str:
@@ -104,9 +110,13 @@ class MLService:
         req: ClusteringRequest,
         progress_callback: Optional[Callable[[int, str], None]] = None
     ) -> ClusteringResponse:
+        effective_sample_limit = validate_clustering_request_limits(req)
         if progress_callback:
             progress_callback(10, "Loading dataset log records")
         records = cls._get_log_records(db, dataset_id)
+        max_rows = get_max_dataset_records_for_ml()
+        if len(records) > max_rows:
+            raise ValueError(f"Dataset size ({len(records)}) exceeds server limit of {max_rows} logs.")
         dataset_fingerprint = cls.get_dataset_fingerprint(records)
         # End implicit read transaction cleanly before ML computation & progress writes
         db.rollback()
@@ -137,22 +147,22 @@ class MLService:
                 random_state=req.random_state
             )
             res = clusterer.fit_predict(X, records, feature_names)
-            # Evaluate stability if sample count supports it
-            if 2 <= X.shape[0] <= 5000 and res.get("n_clusters", 0) >= 2:
+            # Evaluate stability on bounded sample if supported
+            if 2 <= X.shape[0] <= 20000 and res.get("n_clusters", 0) >= 2:
                 stab = KMeansClusterer.evaluate_cluster_stability(X, n_clusters=res["n_clusters"])
                 stability_score = stab.get("mean_stability_score")
         elif algo == "kmedoids":
             clusterer = KMedoidsClusterer(
                 n_clusters=req.n_clusters,
                 random_state=req.random_state,
-                max_samples=req.sample_limit
+                max_samples=effective_sample_limit
             )
             res = clusterer.fit_predict(X, records, feature_names)
         elif algo == "dbscan":
             clusterer = DBSCANClusterer(
                 eps=req.eps,
                 min_samples=req.min_samples,
-                max_samples=req.sample_limit,
+                max_samples=effective_sample_limit,
                 approximate_assignment=bool(req.approximate)
             )
             res = clusterer.fit_predict(X, records, feature_names)
@@ -160,12 +170,13 @@ class MLService:
             clusterer = HierarchicalClusterer(
                 n_clusters=req.n_clusters,
                 linkage=req.linkage,
-                max_samples=req.sample_limit
+                max_samples=effective_sample_limit
             )
             res = clusterer.fit_predict(X, records, feature_names)
             dendrogram_data = res.get("dendrogram")
         else:
             raise ValueError(f"Unsupported clustering algorithm: {algo}")
+        gc.collect()
 
         # 3. Validate cancellation/fencing and report progress BEFORE starting write transaction
         if progress_callback:
@@ -287,9 +298,13 @@ class MLService:
         req: AnomalyDetectionRequest,
         progress_callback: Optional[Callable[[int, str], None]] = None
     ) -> AnomalyDetectionResponse:
+        validate_anomaly_request_limits(req)
         if progress_callback:
             progress_callback(10, "Loading log records for anomaly analysis")
         records = cls._get_log_records(db, dataset_id)
+        max_rows = get_max_dataset_records_for_ml()
+        if len(records) > max_rows:
+            raise ValueError(f"Dataset size ({len(records)}) exceeds server limit of {max_rows} logs.")
         dataset_fingerprint = cls.get_dataset_fingerprint(records)
         db.rollback()
 
@@ -434,9 +449,13 @@ class MLService:
         req: VisualizationRequest,
         progress_callback: Optional[Callable[[int, str], None]] = None
     ) -> VisualizationResponse:
+        effective_limit = validate_visualization_request_limits(req)
         if progress_callback:
             progress_callback(10, "Fetching log records for projection")
         records = cls._get_log_records(db, dataset_id)
+        max_rows = get_max_dataset_records_for_ml()
+        if len(records) > max_rows:
+            raise ValueError(f"Dataset size ({len(records)}) exceeds server limit of {max_rows} logs.")
         dataset_fingerprint = cls.get_dataset_fingerprint(records)
         db.rollback()
 
@@ -451,28 +470,31 @@ class MLService:
             progress_callback(50, f"Computing {method.upper()} 2D coordinates")
 
         if method == "svd":
-            res = DimensionalityReducer.reduce_svd(X, records, random_state=req.random_state)
+            res = DimensionalityReducer.reduce_svd(
+                X, records, sample_limit=effective_limit, random_state=req.random_state
+            )
         elif method == "pca":
             res = DimensionalityReducer.reduce_pca_centered(
                 X, records,
-                max_samples=req.sample_limit,
+                max_samples=effective_limit,
                 random_state=req.random_state
             )
         elif method == "tsne":
             res = DimensionalityReducer.reduce_tsne(
                 X, records,
                 perplexity=req.perplexity,
-                sample_limit=req.sample_limit,
+                sample_limit=effective_limit,
                 random_state=req.random_state
             )
         elif method == "umap":
             res = DimensionalityReducer.reduce_umap(
                 X, records,
-                sample_limit=req.sample_limit,
+                sample_limit=effective_limit,
                 random_state=req.random_state
             )
         else:
             raise ValueError(f"Unsupported reduction method: {method}")
+        gc.collect()
 
         # Report progress & validate cancellation/fencing BEFORE opening write transaction
         if progress_callback:

@@ -7,8 +7,10 @@ from app.services.nexus_demo_service import NexusDemoService
 from app.services.incident_service import IncidentService
 from app.services.troubleshooting_service import TroubleshootingService
 from app.models.versioned_results import IncidentCandidate
+from auth_helper import authenticate_client
 
 client = TestClient(app)
+authenticate_client(client)
 
 def test_incident_correlation_and_explainability():
     """Verify anomaly correlation, root-cause attribution, and 'Why This Incident?' evidence."""

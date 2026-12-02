@@ -45,39 +45,49 @@ class ClusteringMetricsEvaluator:
             res["notes"].append("Number of non-noise samples must be greater than number of clusters to compute evaluation metrics.")
             return res
             
-        # Representative sampling for full evaluation if matrix is large (> 3000 rows)
+        # Representative sampling for full evaluation to bound pairwise O(N^2) memory safely
         eval_X = X[non_noise_mask]
         eval_labels = valid_labels
-        
-        if eval_X.shape[0] > 3000:
-            np.random.seed(42)
-            sample_indices = np.random.choice(eval_X.shape[0], size=3000, replace=False)
+
+        if eval_X.shape[0] > 1500:
+            rng = np.random.RandomState(42)
+            sample_indices = rng.choice(eval_X.shape[0], size=1500, replace=False)
             eval_X = eval_X[sample_indices]
             eval_labels = eval_labels[sample_indices]
-            res["notes"].append("Evaluation metrics computed on representative sample of 3,000 points for computational efficiency.")
+            res["notes"].append("Evaluation metrics computed on representative sample of 1,500 points for memory efficiency.")
 
-        # 1. Silhouette Score
+        # 1. Silhouette Score (remains sparse CSR when metric='cosine')
         try:
             sil = float(silhouette_score(eval_X, eval_labels, metric=metric))
             res["silhouette_score"] = round(sil, 4)
         except Exception as e:
             res["notes"].append(f"Silhouette calculation error: {str(e)}")
 
-        # 2. Davies-Bouldin Index (requires Euclidean or dense distance)
+        # 2. Davies-Bouldin & Calinski-Harabasz share one bounded float32 dense slice
+        eval_X_dense = None
         try:
-            # Use dense representation for DB index calculation
-            eval_X_dense = eval_X.toarray() if sp.issparse(eval_X) else eval_X
+            eval_X_dense = (
+                eval_X.toarray().astype(np.float32, copy=False)
+                if sp.issparse(eval_X)
+                else np.asarray(eval_X, dtype=np.float32)
+            )
             db = float(davies_bouldin_score(eval_X_dense, eval_labels))
             res["davies_bouldin_index"] = round(db, 4)
         except Exception as e:
             res["notes"].append(f"Davies-Bouldin calculation error: {str(e)}")
 
-        # 3. Calinski-Harabasz Index
         try:
-            eval_X_dense = eval_X.toarray() if sp.issparse(eval_X) else eval_X
+            if eval_X_dense is None:
+                eval_X_dense = (
+                    eval_X.toarray().astype(np.float32, copy=False)
+                    if sp.issparse(eval_X)
+                    else np.asarray(eval_X, dtype=np.float32)
+                )
             ch = float(calinski_harabasz_score(eval_X_dense, eval_labels))
             res["calinski_harabasz_index"] = round(ch, 4)
         except Exception as e:
             res["notes"].append(f"Calinski-Harabasz calculation error: {str(e)}")
+        finally:
+            del eval_X_dense
 
         return res

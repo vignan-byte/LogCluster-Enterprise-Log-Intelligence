@@ -9,7 +9,9 @@ services:
     autoDeploy: true
     envVars:
       - key: VERSION
-        value: "6.1.0"
+        value: "6.2.0"
+      - key: LOGCLUSTER_DEMO_MODE
+        value: "1"
       - key: MAX_UPLOAD_SIZE_BYTES
         value: "5242880"
       - key: OMP_NUM_THREADS

@@ -9,7 +9,7 @@ from sqlalchemy import text
 
 from app.db.session import get_db
 from app.core.config import settings
-from app.core.release import get_release_manifest
+from app.core.release import get_release_manifest, is_umap_available
 from app.models.job import WorkerHeartbeat, ProcessingJob
 
 router = APIRouter()
@@ -24,6 +24,10 @@ def health_check(db: Session = Depends(get_db)):
     except Exception as e:
         db_status = f"unhealthy: {str(e)}"
 
+    reducers = ["svd", "tsne", "pca"]
+    if is_umap_available():
+        reducers.append("umap")
+
     return {
         "status": "ok",
         "service": "LogCluster API",
@@ -32,7 +36,7 @@ def health_check(db: Session = Depends(get_db)):
         "supported_algorithms": {
             "clustering": ["kmeans", "minibatch_kmeans", "kmedoids", "dbscan", "hierarchical"],
             "anomaly_detection": ["isolation_forest", "lof"],
-            "dimensionality_reduction": ["svd", "tsne", "pca", "umap"],
+            "dimensionality_reduction": reducers,
         },
     }
 

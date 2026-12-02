@@ -20,7 +20,7 @@ export const ResearchContributionsPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'matrix' | 'gaps' | 'traceability' | 'defense'>('matrix');
 
   const competitiveSolutions = [
-    { name: 'LogCluster V5.0', role: 'Autonomous Incident Intelligence', tag: 'Our Platform', highlight: true },
+    { name: 'LogCluster V6.2.0', role: 'Autonomous Incident Intelligence', tag: 'Our Platform', highlight: true },
     { name: 'Splunk Enterprise', role: 'Commercial Enterprise SIEM/Log', tag: 'Commercial' },
     { name: 'Elasticsearch / ELK', role: 'Distributed Search & Kibana', tag: 'Commercial/OSS' },
     { name: 'Grafana Loki', role: 'Label-Indexed Log Aggregation', tag: 'Open-Source' },
@@ -246,7 +246,7 @@ export const ResearchContributionsPage: React.FC = () => {
             <div>
               <h3 className="font-bold text-white text-sm">10-Solution Comprehensive Evaluation Matrix</h3>
               <p className="text-xs text-gray-400">
-                Comparing LogCluster V5.0 against industry-standard commercial tools, open-source platforms, and academic research suites.
+                Comparing LogCluster V6.2.0 against industry-standard commercial tools, open-source platforms, and academic research suites.
               </p>
             </div>
             <span className="text-xs font-mono text-cyan-400 px-2.5 py-1 bg-cyan-950/60 rounded border border-cyan-800">
@@ -342,7 +342,7 @@ export const ResearchContributionsPage: React.FC = () => {
 
                   <div className="p-3.5 bg-cyan-950/20 rounded-xl border border-cyan-500/30">
                     <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-400 block mb-1">
-                      LogCluster V5.0 Architectural Solution
+                      LogCluster V6.2.0 Architectural Solution
                     </span>
                     <p className="text-xs text-gray-200 leading-relaxed">{gap.logclusterInnovation}</p>
                   </div>

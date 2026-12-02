@@ -200,11 +200,19 @@ class KMeansClusterer:
         """
         Measures cluster stability across different random seeds using Adjusted Rand Index (ARI).
         Scores close to 1.0 indicate high partition stability.
+        Subsamples cleanly to 1,500 rows to bound memory usage.
         """
+        eval_X = X
+        if X.shape[0] > 1500:
+            rng = np.random.RandomState(42)
+            idx = rng.choice(X.shape[0], size=1500, replace=False)
+            eval_X = X[idx]
+
         runs_labels = []
+        eff_k = min(n_clusters, max(1, eval_X.shape[0] - 1))
         for seed in range(42, 42 + n_runs):
-            km = KMeans(n_clusters=n_clusters, init="k-means++", n_init=3, random_state=seed)
-            runs_labels.append(km.fit_predict(X))
+            km = KMeans(n_clusters=eff_k, init="k-means++", n_init=3, random_state=seed)
+            runs_labels.append(km.fit_predict(eval_X))
 
         # Compute pairwise ARI
         pairwise_ari = []

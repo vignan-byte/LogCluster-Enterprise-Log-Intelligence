@@ -130,6 +130,22 @@ export const IncidentIntelligencePage: React.FC<IncidentIntelligenceProps> = ({ 
             <option value="RESOLVED">RESOLVED</option>
           </select>
           <button
+            onClick={async () => {
+              setVerifying(true);
+              try {
+                await api.triggerCorrelation(undefined, 150);
+                await fetchIncidents();
+              } finally {
+                setVerifying(false);
+              }
+            }}
+            disabled={verifying}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold transition"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Correlate Live Telemetry</span>
+          </button>
+          <button
             onClick={fetchIncidents}
             className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
           >

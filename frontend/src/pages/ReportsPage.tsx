@@ -9,6 +9,8 @@ interface ReportsPageProps {
 export const ReportsPage: React.FC<ReportsPageProps> = ({ activeDatasetId }) => {
   const [reportData, setReportData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [downloadingType, setDownloadingType] = useState<'pdf' | 'csv' | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!activeDatasetId) return;
@@ -39,14 +41,20 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ activeDatasetId }) => 
     <div className="space-y-6">
       {/* Header */}
       <div>
-        <h2 className="text-xl font-bold text-slate-100 tracking-tight flex items-center gap-2">
+        <h1 className="text-xl font-bold text-slate-100 tracking-tight flex items-center gap-2">
           <FileText className="w-5 h-5 text-emerald-400" />
-          <span>Reports & Exports</span>
-        </h2>
+          <span>Reports &amp; Exports</span>
+        </h1>
         <p className="text-xs text-slate-400 mt-1">
           Generate comprehensive audit reports, academic evaluation summaries, and raw labeled data exports.
         </p>
       </div>
+
+      {downloadError && (
+        <div className="p-3 rounded-lg bg-rose-950/50 border border-rose-800 text-xs text-rose-300">
+          {downloadError}
+        </div>
+      )}
 
       {/* Export Action Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -61,15 +69,25 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ activeDatasetId }) => 
               Formatted multi-page document with statistical summary tables, ML evaluation metrics, and top anomalies.
             </p>
           </div>
-          <a
-            href={api.getPdfReportUrl(activeDatasetId)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full bg-red-600 hover:bg-red-500 text-white text-xs font-semibold py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition block text-center"
+          <button
+            type="button"
+            disabled={!activeDatasetId || downloadingType === 'pdf'}
+            onClick={async () => {
+              setDownloadError(null);
+              setDownloadingType('pdf');
+              try {
+                await api.downloadReportPdf(activeDatasetId);
+              } catch (err: any) {
+                setDownloadError(err?.message || 'PDF download failed');
+              } finally {
+                setDownloadingType(null);
+              }
+            }}
+            className="w-full bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-semibold py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Download PDF</span>
-          </a>
+            <span>{downloadingType === 'pdf' ? 'Downloading...' : 'Download PDF'}</span>
+          </button>
         </div>
 
         {/* CSV Download */}
@@ -83,14 +101,25 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ activeDatasetId }) => 
               Full dataset export containing raw logs, extracted templates, cluster assignments, and anomaly scores.
             </p>
           </div>
-          <a
-            href={api.getCsvExportUrl(activeDatasetId)}
-            download
-            className="w-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition block text-center"
+          <button
+            type="button"
+            disabled={!activeDatasetId || downloadingType === 'csv'}
+            onClick={async () => {
+              setDownloadError(null);
+              setDownloadingType('csv');
+              try {
+                await api.downloadReportCsv(activeDatasetId);
+              } catch (err: any) {
+                setDownloadError(err?.message || 'CSV export failed');
+              } finally {
+                setDownloadingType(null);
+              }
+            }}
+            className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
-          </a>
+            <span>{downloadingType === 'csv' ? 'Exporting...' : 'Export CSV'}</span>
+          </button>
         </div>
 
         {/* JSON Export */}

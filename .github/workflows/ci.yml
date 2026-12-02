@@ -46,10 +46,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -58,3 +58,49 @@ jobs:
         run: |
           npm ci
           npm run build
+
+  docker-build-check:
+    runs-on: ubuntu-latest
+    needs: [backend-tests, frontend-build]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build production Docker image
+        run: |
+          docker build -t logcluster-ci:v6.2.0 .
+
+      - name: Run 512MB constrained hosted container smoke and ML scale test
+        run: |
+          docker run -d --name logcluster-smoke --memory=512m --memory-swap=512m --cpus=1 -p 18000:10000 \
+            -e LOGCLUSTER_HOSTED_WORKER=1 \
+            -e LOGCLUSTER_DEMO_MODE=1 \
+            -e MAX_UPLOAD_SIZE_BYTES=5242880 \
+            logcluster-ci:v6.2.0
+          ready=0
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:18000/api/v1/ready | grep -q '"READY"'; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker logs logcluster-smoke || true
+            docker rm -f logcluster-smoke || true
+            exit 1
+          fi
+          echo "=== Container Stats Before Load ==="
+          docker stats --no-stream logcluster-smoke
+          LOGCLUSTER_BASE_URL=http://127.0.0.1:18000 python3 scripts/ci_512mb_hosted_test.py
+          echo "=== Container Stats After 500/1000/5000/10000 Hosted ML Load ==="
+          docker stats --no-stream logcluster-smoke
+          OOM=$(docker inspect --format '{{.State.OOMKilled}}' logcluster-smoke)
+          echo "OOMKilled=$OOM"
+          if [ "$OOM" = "true" ]; then
+            docker logs logcluster-smoke || true
+            docker rm -f logcluster-smoke || true
+            exit 1
+          fi
+          docker logs --tail 40 logcluster-smoke || true
+          docker rm -f logcluster-smoke

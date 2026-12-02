@@ -92,7 +92,14 @@ class CommerceFaultConfig(CommerceBase):
 
 
 def hash_password(password: str, salt: str) -> str:
-    return hashlib.sha256((password + salt).encode("utf-8")).hexdigest()
+    from app.core.security import hash_password_pbkdf2
+    digest, _ = hash_password_pbkdf2(password, salt)
+    return digest
+
+
+def verify_commerce_password(password: str, salt: str, stored_hash: str) -> bool:
+    from app.core.security import verify_password
+    return verify_password(password, salt, stored_hash)
 
 
 def init_commerce_db():
@@ -171,7 +178,8 @@ def init_commerce_db():
             ("DATABASE_CONNECTION_POOL_EXHAUSTION", "Database Connection Pool Exhaustion"),
             ("PAYMENT_GATEWAY_OUTAGE", "Payment Gateway Timeout & Outage"),
             ("AUTH_BRUTE_FORCE_ATTACK", "Auth Brute-Force & Token Validation Storm"),
-            ("INVENTORY_RACE_CONDITION", "Inventory Lock Contention & Transaction Rollback")
+            ("INVENTORY_RACE_CONDITION", "Inventory Lock Contention & Transaction Rollback"),
+            ("API_LATENCY_BURST", "API Gateway Upstream Latency Burst"),
         ]
         for f_id, f_name in faults_init:
             if session.query(CommerceFaultConfig).filter_by(id=f_id).first() is None:

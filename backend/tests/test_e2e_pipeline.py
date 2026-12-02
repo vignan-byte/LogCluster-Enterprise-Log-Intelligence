@@ -2,8 +2,10 @@ import io
 import pytest
 from fastapi.testclient import TestClient
 from app.main import app
+from auth_helper import authenticate_client
 
 client = TestClient(app)
+authenticate_client(client)
 
 def test_full_e2e_log_lifecycle():
     # 1. Prepare raw custom log stream

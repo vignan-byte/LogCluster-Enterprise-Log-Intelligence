@@ -98,18 +98,23 @@ class DimensionalityReducer:
         if n_samples < 2:
             raise ValueError("Need at least 2 log records for PCA 2D projection.")
 
-        if n_samples > max_samples:
-            np.random.seed(random_state)
-            indices = np.random.choice(n_samples, size=max_samples, replace=False)
+        effective_max = min(int(max_samples), 2000)
+        if n_samples > effective_max:
+            rng = np.random.RandomState(random_state)
+            indices = rng.choice(n_samples, size=effective_max, replace=False)
             sub_X = X[indices]
             sub_records = [log_records[i] for i in indices]
         else:
             sub_X = X
             sub_records = log_records
 
-        sub_dense = sub_X.toarray() if sp.issparse(sub_X) else sub_X
+        sub_dense = (
+            sub_X.toarray().astype(np.float32, copy=False)
+            if sp.issparse(sub_X)
+            else np.asarray(sub_X, dtype=np.float32)
+        )
         if n_features < 2:
-            coords = np.column_stack([sub_dense[:, 0], np.zeros(sub_dense.shape[0], dtype=float)])
+            coords = np.column_stack([sub_dense[:, 0], np.zeros(sub_dense.shape[0], dtype=np.float32)])
             explained_var = [1.0, 0.0]
             total_var = 1.0
             duration_ms = (time.time() - start_time) * 1000.0
@@ -120,6 +125,7 @@ class DimensionalityReducer:
 
             explained_var = [round(float(v), 4) for v in pca.explained_variance_ratio_]
             total_var = round(float(sum(explained_var)), 4)
+        del sub_dense
 
         points = []
         for i, rec in enumerate(sub_records):
@@ -159,9 +165,10 @@ class DimensionalityReducer:
         start_time = time.time()
         n_samples = X.shape[0]
 
-        if n_samples > sample_limit:
-            np.random.seed(random_state)
-            indices = np.random.choice(n_samples, size=sample_limit, replace=False)
+        effective_max = min(int(sample_limit), 1500)
+        if n_samples > effective_max:
+            rng = np.random.RandomState(random_state)
+            indices = rng.choice(n_samples, size=effective_max, replace=False)
             sub_X = X[indices]
             sub_records = [log_records[i] for i in indices]
         else:
@@ -170,7 +177,11 @@ class DimensionalityReducer:
 
         eff_samples = sub_X.shape[0]
         eff_perplexity = min(perplexity, max(5.0, (eff_samples - 1) / 3.0))
-        sub_X_dense = sub_X.toarray() if sp.issparse(sub_X) else sub_X
+        sub_X_dense = (
+            sub_X.toarray().astype(np.float32, copy=False)
+            if sp.issparse(sub_X)
+            else np.asarray(sub_X, dtype=np.float32)
+        )
 
         tsne = TSNE(
             n_components=2,

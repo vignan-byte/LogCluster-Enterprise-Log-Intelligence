@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { api } from '../services/api';
 import { LogRecord, PaginatedLogs, DatasetStats } from '../types';
 import { LogTable } from '../components/LogTable';
-import { Search, Filter, AlertTriangle, RefreshCw, X } from 'lucide-react';
+import { Search, AlertTriangle, X, Download } from 'lucide-react';
 
 interface LogExplorerPageProps {
   activeDatasetId: string;
@@ -21,8 +21,12 @@ export const LogExplorerPage: React.FC<LogExplorerPageProps> = ({ activeDatasetI
   const [selectedService, setSelectedService] = useState<string>('');
   const [selectedCluster, setSelectedCluster] = useState<string>('');
   const [anomalyOnly, setAnomalyOnly] = useState<boolean>(false);
+  const [startTime, setStartTime] = useState<string>('');
+  const [endTime, setEndTime] = useState<string>('');
   const [sortBy, setSortBy] = useState<string>('line_number');
   const [sortDesc, setSortDesc] = useState<boolean>(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [isExporting, setIsExporting] = useState<boolean>(false);
 
   // Pagination states
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -31,6 +35,7 @@ export const LogExplorerPage: React.FC<LogExplorerPageProps> = ({ activeDatasetI
   const fetchLogs = () => {
     if (!activeDatasetId) return;
     setIsLoading(true);
+    setSearchError(null);
 
     const clusterVal = selectedCluster !== '' ? Number(selectedCluster) : undefined;
     const isAnomVal = anomalyOnly ? true : undefined;
@@ -42,6 +47,8 @@ export const LogExplorerPage: React.FC<LogExplorerPageProps> = ({ activeDatasetI
       service: selectedService || undefined,
       cluster_id: clusterVal,
       is_anomaly: isAnomVal,
+      start_time: startTime || undefined,
+      end_time: endTime || undefined,
       sort_by: sortBy,
       sort_desc: sortDesc,
       page: currentPage,
@@ -54,6 +61,9 @@ export const LogExplorerPage: React.FC<LogExplorerPageProps> = ({ activeDatasetI
       })
       .catch((err) => {
         console.error('Error querying logs', err);
+        setSearchError(err?.message || 'Error querying logs');
+        setLogs([]);
+        setTotalLogs(0);
         setIsLoading(false);
       });
   };
@@ -74,6 +84,8 @@ export const LogExplorerPage: React.FC<LogExplorerPageProps> = ({ activeDatasetI
     selectedService,
     selectedCluster,
     anomalyOnly,
+    startTime,
+    endTime,
     sortBy,
     sortDesc
   ]);
@@ -84,6 +96,33 @@ export const LogExplorerPage: React.FC<LogExplorerPageProps> = ({ activeDatasetI
     fetchLogs();
   };
 
+  const handleExportLogs = async (format: 'csv' | 'json') => {
+    if (!activeDatasetId || isExporting) return;
+    setIsExporting(true);
+    setSearchError(null);
+    try {
+      const clusterVal = selectedCluster !== '' ? Number(selectedCluster) : undefined;
+      await api.exportLogs(
+        activeDatasetId,
+        {
+          query: searchQuery || undefined,
+          use_regex: useRegex,
+          level: selectedLevel || undefined,
+          service: selectedService || undefined,
+          cluster_id: clusterVal,
+          is_anomaly: anomalyOnly ? true : undefined,
+          start_time: startTime || undefined,
+          end_time: endTime || undefined,
+        },
+        format
+      );
+    } catch (err: any) {
+      setSearchError(err?.message || 'Export failed');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   const clearFilters = () => {
     setSearchQuery('');
     setUseRegex(false);
@@ -91,18 +130,49 @@ export const LogExplorerPage: React.FC<LogExplorerPageProps> = ({ activeDatasetI
     setSelectedService('');
     setSelectedCluster('');
     setAnomalyOnly(false);
+    setStartTime('');
+    setEndTime('');
+    setSearchError(null);
     setCurrentPage(1);
   };
 
   return (
     <div className="space-y-5">
       {/* Page Header */}
-      <div>
-        <h2 className="text-xl font-bold text-slate-100 tracking-tight">Log Explorer</h2>
-        <p className="text-xs text-slate-400 mt-1">
-          Perform high-throughput multi-dimensional search, template inspection, and anomaly filtering.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-100 tracking-tight">Log Explorer</h1>
+          <p className="text-xs text-slate-400 mt-1">
+            Perform high-throughput multi-dimensional search, template inspection, time-range slicing, and anomaly filtering.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={!activeDatasetId || isExporting}
+            onClick={() => handleExportLogs('csv')}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-xs font-medium text-slate-200 disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Export CSV</span>
+          </button>
+          <button
+            type="button"
+            disabled={!activeDatasetId || isExporting}
+            onClick={() => handleExportLogs('json')}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-xs font-medium text-slate-200 disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5 text-blue-400" />
+            <span>Export JSON</span>
+          </button>
+        </div>
       </div>
+
+      {searchError && (
+        <div className="p-3 rounded-lg bg-rose-950/50 border border-rose-800/70 text-xs text-rose-300">
+          {searchError}
+        </div>
+      )}
 
       {/* Filter and Search Bar */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
@@ -206,6 +276,34 @@ export const LogExplorerPage: React.FC<LogExplorerPageProps> = ({ activeDatasetI
             <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
             <span>Anomalies Only</span>
           </button>
+
+          {/* Time Range Inputs */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <label className="text-slate-500" htmlFor="log-start-time">From:</label>
+            <input
+              id="log-start-time"
+              type="text"
+              placeholder="ISO start"
+              value={startTime}
+              onChange={(e) => {
+                setStartTime(e.target.value);
+                setCurrentPage(1);
+              }}
+              className="w-32 bg-slate-950 border border-slate-800 text-slate-300 rounded px-2 py-1 text-[11px] font-mono focus:outline-none focus:border-blue-500"
+            />
+            <label className="text-slate-500" htmlFor="log-end-time">To:</label>
+            <input
+              id="log-end-time"
+              type="text"
+              placeholder="ISO end"
+              value={endTime}
+              onChange={(e) => {
+                setEndTime(e.target.value);
+                setCurrentPage(1);
+              }}
+              className="w-32 bg-slate-950 border border-slate-800 text-slate-300 rounded px-2 py-1 text-[11px] font-mono focus:outline-none focus:border-blue-500"
+            />
+          </div>
 
           {/* Sort Control */}
           <div className="flex items-center gap-1.5 ml-auto">

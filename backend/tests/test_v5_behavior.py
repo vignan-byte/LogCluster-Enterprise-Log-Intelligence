@@ -5,8 +5,10 @@ from app.main import app
 from app.services.nexus_demo_service import NexusDemoService
 from app.services.behavior_service import BehaviorService
 from app.ml.baseline.behavior_baseline import BehaviorBaselineModel
+from auth_helper import authenticate_client
 
 client = TestClient(app)
+authenticate_client(client)
 
 def test_behavior_baseline_fit_and_drift():
     """Verify parametric baseline fitting, insufficient evidence thresholds, and drift scoring."""

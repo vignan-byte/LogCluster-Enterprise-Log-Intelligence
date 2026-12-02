@@ -236,10 +236,10 @@ export const ClusterIntelligencePage: React.FC<ClusterIntelligencePageProps> = (
       {/* Page Title */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
         <div>
-          <h2 className="text-xl font-bold text-slate-100 tracking-tight flex items-center gap-2">
+          <h1 className="text-xl font-bold text-slate-100 tracking-tight flex items-center gap-2">
             <Network className="w-5 h-5 text-blue-400" />
-            <span>Cluster Intelligence & Feature Lab</span>
-          </h2>
+            <span>Cluster Intelligence &amp; Feature Lab</span>
+          </h1>
           <p className="text-xs text-slate-400 mt-1">
             Unsupervised log pattern grouping using K-Means, MiniBatch K-Means, K-Medoids, DBSCAN, or Hierarchical Agglomerative clustering.
           </p>
@@ -296,7 +296,15 @@ export const ClusterIntelligencePage: React.FC<ClusterIntelligencePageProps> = (
               <label className="font-medium text-slate-300">Algorithm</label>
               <select
                 value={algorithm}
-                onChange={(e) => setAlgorithm(e.target.value)}
+                onChange={(e) => {
+                  const nextAlgo = e.target.value;
+                  setAlgorithm(nextAlgo);
+                  if ((nextAlgo === 'hierarchical' || nextAlgo === 'kmedoids') && sampleLimit > 1500) {
+                    setSampleLimit(1500);
+                  } else if (nextAlgo === 'dbscan' && sampleLimit > 5000) {
+                    setSampleLimit(5000);
+                  }
+                }}
                 className="w-full bg-slate-950 border border-slate-800 text-slate-200 rounded-lg p-2 focus:ring-1 focus:ring-blue-500 focus:outline-none"
               >
                 <option value="kmeans">K-Means (k-means++)</option>
@@ -398,6 +406,27 @@ export const ClusterIntelligencePage: React.FC<ClusterIntelligencePageProps> = (
                 </label>
               </div>
             )}
+
+            {/* Server-Enforced Sample Limit */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label className="font-medium text-slate-300">Sample Limit</label>
+                <span className="text-[10px] font-mono text-amber-400">
+                  Max {algorithm === 'hierarchical' || algorithm === 'kmedoids' ? '1,500' : algorithm === 'dbscan' ? '5,000' : '20,000'}
+                </span>
+              </div>
+              <input
+                type="number"
+                min={20}
+                max={algorithm === 'hierarchical' || algorithm === 'kmedoids' ? 1500 : algorithm === 'dbscan' ? 5000 : 20000}
+                value={sampleLimit}
+                onChange={(e) => {
+                  const maxAllowed = algorithm === 'hierarchical' || algorithm === 'kmedoids' ? 1500 : algorithm === 'dbscan' ? 5000 : 20000;
+                  setSampleLimit(Math.min(maxAllowed, Math.max(20, Number(e.target.value) || 20)));
+                }}
+                className="w-full bg-slate-950 border border-slate-800 text-slate-200 rounded-lg p-2 focus:outline-none font-mono"
+              />
+            </div>
 
             {/* Execute Button */}
             <div className="flex items-end">
@@ -578,7 +607,7 @@ export const ClusterIntelligencePage: React.FC<ClusterIntelligencePageProps> = (
                   <h3 className="text-lg font-bold text-white">DBSCAN k-Distance Graph (k={kDistData.k})</h3>
                 </div>
                 <p className="text-xs text-slate-400">
-                  Sorted cosine distance to k-th nearest neighbor. Knee point suggests &epsilon; &approx; <strong className="text-indigo-400">{kDistData.suggested_eps}</strong>.
+                  Sorted cosine distance to k-th nearest neighbor. Knee point suggests &epsilon; &asymp; <strong className="text-indigo-400">{kDistData.suggested_eps}</strong>.
                 </p>
                 <div className="h-64 bg-slate-950 p-3 rounded-lg border border-slate-800">
                   <ResponsiveContainer width="100%" height="100%">

@@ -34,18 +34,18 @@ export const PresentationModePage: React.FC = () => {
     {
       id: 1,
       category: 'PROJECT OVERVIEW & IDENTITY',
-      title: 'LogCluster V5.0 — Autonomous Enterprise Incident Intelligence',
-      subtitle: 'Discover the unknown. Understand the problem. Verify the recovery.',
+      title: 'LogCluster V6.2.0 — Autonomous Enterprise Incident Intelligence',
+      subtitle: 'Observe. Detect. Understand. Investigate. Verify.',
       points: [
         'INT396 Unsupervised Machine Learning Capstone Project.',
         'Transforms raw distributed microservice log streams into explainable incidents, actionable runbooks, and verified recoveries.',
-        '100% offline, local workstation execution with zero external cloud dependencies or paid API keys.',
-        'Complete end-to-end implementation: FastAPI, SQLite WAL, React/TypeScript SPA, and 5-microservice NEXUS simulator.'
+        'Hardened JWT/RBAC security, dataset tenant isolation, live telemetry fault injection, and hosted background workers.',
+        'Complete end-to-end implementation: FastAPI, SQLite WAL, React/TypeScript SPA, and NEXUS Commerce microservice suite.'
       ],
       metrics: [
         { label: 'Unsupervised ML', value: '100% Zero-Label' },
-        { label: 'Test Suite', value: '30+ V5 Tests Passing' },
-        { label: 'Cloud Cost', value: '$0 / No Egress' }
+        { label: 'Release Line', value: 'V6.2.0 Verified' },
+        { label: 'Cloud Cost', value: '$0 / Free Tier' }
       ],
       demoTarget: '/mission-control',
       demoLabel: 'Launch Mission Control'
