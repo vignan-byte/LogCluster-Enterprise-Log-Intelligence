@@ -296,7 +296,15 @@ export const ClusterIntelligencePage: React.FC<ClusterIntelligencePageProps> = (
               <label className="font-medium text-slate-300">Algorithm</label>
               <select
                 value={algorithm}
-                onChange={(e) => setAlgorithm(e.target.value)}
+                onChange={(e) => {
+                  const nextAlgo = e.target.value;
+                  setAlgorithm(nextAlgo);
+                  if ((nextAlgo === 'hierarchical' || nextAlgo === 'kmedoids') && sampleLimit > 1500) {
+                    setSampleLimit(1500);
+                  } else if (nextAlgo === 'dbscan' && sampleLimit > 5000) {
+                    setSampleLimit(5000);
+                  }
+                }}
                 className="w-full bg-slate-950 border border-slate-800 text-slate-200 rounded-lg p-2 focus:ring-1 focus:ring-blue-500 focus:outline-none"
               >
                 <option value="kmeans">K-Means (k-means++)</option>
@@ -398,6 +406,27 @@ export const ClusterIntelligencePage: React.FC<ClusterIntelligencePageProps> = (
                 </label>
               </div>
             )}
+
+            {/* Server-Enforced Sample Limit */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label className="font-medium text-slate-300">Sample Limit</label>
+                <span className="text-[10px] font-mono text-amber-400">
+                  Max {algorithm === 'hierarchical' || algorithm === 'kmedoids' ? '1,500' : algorithm === 'dbscan' ? '5,000' : '20,000'}
+                </span>
+              </div>
+              <input
+                type="number"
+                min={20}
+                max={algorithm === 'hierarchical' || algorithm === 'kmedoids' ? 1500 : algorithm === 'dbscan' ? 5000 : 20000}
+                value={sampleLimit}
+                onChange={(e) => {
+                  const maxAllowed = algorithm === 'hierarchical' || algorithm === 'kmedoids' ? 1500 : algorithm === 'dbscan' ? 5000 : 20000;
+                  setSampleLimit(Math.min(maxAllowed, Math.max(20, Number(e.target.value) || 20)));
+                }}
+                className="w-full bg-slate-950 border border-slate-800 text-slate-200 rounded-lg p-2 focus:outline-none font-mono"
+              />
+            </div>
 
             {/* Execute Button */}
             <div className="flex items-end">

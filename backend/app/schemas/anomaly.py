@@ -7,7 +7,7 @@ class AnomalyDetectionRequest(BaseModel):
     contamination: float = Field(0.05, gt=0.0, le=0.5, description="Expected fraction of anomalies")
     n_neighbors: int = Field(20, ge=2, le=100, description="For LOF")
     feature_type: str = Field("word_tfidf", description="word_tfidf, char_tfidf, template_tfidf")
-    max_features: int = Field(1000, ge=50, le=5000, description="TF-IDF vocabulary limit")
+    max_features: int = Field(1000, ge=50, le=2000, description="TF-IDF vocabulary limit")
     random_state: int = Field(42, ge=0, le=2147483647, description="Seed for reproducibility")
 
 class AnomalyEventResponse(BaseModel):

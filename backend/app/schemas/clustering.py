@@ -10,8 +10,8 @@ class ClusteringRequest(BaseModel):
     linkage: str = Field("average", description="For hierarchical: average, complete, single, ward")
     feature_type: str = Field("word_tfidf", description="word_tfidf, char_tfidf, template_tfidf")
     batch_size: int = Field(1024, ge=64, le=10000, description="For MiniBatchKMeans")
-    sample_limit: int = Field(10000, ge=100, le=100000, description="Max sample evaluation limit")
-    max_features: int = Field(1000, ge=50, le=5000, description="TF-IDF vocabulary limit")
+    sample_limit: int = Field(10000, ge=100, le=20000, description="Max sample evaluation limit (bounded per algorithm server-side)")
+    max_features: int = Field(1000, ge=50, le=2000, description="TF-IDF vocabulary limit")
     random_state: int = Field(42, ge=0, le=2147483647, description="Seed for reproducibility")
 
 class ClusterSummary(BaseModel):

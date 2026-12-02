@@ -2,6 +2,7 @@ import os
 import pytest
 from pathlib import Path
 from fastapi.testclient import TestClient
+from auth_helper import authenticate_client
 
 from app.main import app
 from app.ml.evaluation.supervised_benchmarks import (
@@ -95,6 +96,7 @@ def test_lof_benchmark_run():
 
 def test_benchmark_validation_api_endpoint():
     """Verify POST /api/v1/experiments/benchmark-validation endpoint returns full evaluation."""
+    authenticate_client(client)
     response = client.post(
         "/api/v1/experiments/benchmark-validation?algorithm=isolation_forest&n_samples=200&anomaly_ratio=0.05"
     )

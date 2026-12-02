@@ -18,7 +18,7 @@ class VisualizationPoint(BaseModel):
 class VisualizationRequest(BaseModel):
     method: str = Field("svd", description="svd, pca, tsne, umap")
     perplexity: float = Field(30.0, ge=5.0, le=100.0, description="t-SNE perplexity")
-    sample_limit: int = Field(2000, ge=50, le=10000, description="Max points to reduce for performance")
+    sample_limit: int = Field(2000, ge=50, le=5000, description="Max points to reduce (bounded per method server-side)")
     random_state: int = Field(42, ge=0, le=2147483647, description="Seed for reproducibility")
 
 class VisualizationResponse(BaseModel):

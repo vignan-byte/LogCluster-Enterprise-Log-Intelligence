@@ -81,12 +81,17 @@ def run_benchmark_validation(
     n_samples: int = 1000,
     anomaly_ratio: float = 0.05,
     feature_type: str = "tfidf",
-    seed: int = 42
+    seed: int = 42,
+    _user: UserAccount = Depends(get_current_user),
 ):
     """
     Executes leak-free supervised anomaly benchmark against synthetic ground-truth corpus.
     Computes Precision, Recall, F1, ROC-AUC, PR-AUC, and FPR.
     """
+    if _user.role not in ("ANALYST", "ADMIN"):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    if n_samples < 50 or n_samples > 5000:
+        raise HTTPException(status_code=400, detail="n_samples must be between 50 and 5000")
     from app.ml.evaluation.supervised_benchmarks import run_supervised_anomaly_benchmark
     try:
         return run_supervised_anomaly_benchmark(

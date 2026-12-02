@@ -121,7 +121,7 @@ async function apiFetch(input: string, init: RequestInit = {}): Promise<Response
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  const csrf = getCookie('logcluster_csrf');
+  const csrf = getCookie('lc_csrf') || getCookie('logcluster_csrf');
   if (csrf && !headers.has('X-CSRF-Token')) {
     headers.set('X-CSRF-Token', csrf);
   }

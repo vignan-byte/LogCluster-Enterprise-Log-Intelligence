@@ -17,6 +17,7 @@ from app.models.user import UserAccount
 from app.schemas.visualization import VisualizationRequest, VisualizationResponse, VisualizationPoint
 from app.services.ml_service import MLService
 from app.services.job_service import JobService, JobConflictError
+from app.ml.resource_limits import validate_visualization_request_limits, get_max_dataset_records_for_ml
 
 router = APIRouter()
 
@@ -45,12 +46,24 @@ def run_visualization(
             ),
         )
 
+    try:
+        effective_limit = validate_visualization_request_limits(req)
+        max_rows = get_max_dataset_records_for_ml()
+        if (ds.parsed_count or 0) > max_rows:
+            raise ValueError(
+                f"Dataset has {ds.parsed_count} logs exceeding server limit of {max_rows} logs for visualization."
+            )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     if background:
+        payload = req.model_dump()
+        payload["sample_limit"] = effective_limit
         try:
             job_id = JobService.submit_task(
                 job_type="VISUALIZATION",
                 dataset_id=dataset_id,
-                payload=req.model_dump(),
+                payload=payload,
             )
         except JobConflictError as e:
             raise HTTPException(status_code=409, detail=str(e))

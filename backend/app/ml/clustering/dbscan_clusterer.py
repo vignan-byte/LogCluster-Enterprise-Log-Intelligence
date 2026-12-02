@@ -1,9 +1,11 @@
 import time
+import hashlib
+from collections import deque
 import numpy as np
 import scipy.sparse as sp
-from sklearn.cluster import DBSCAN
+from sklearn.preprocessing import normalize
 from sklearn.neighbors import NearestNeighbors
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from app.ml.evaluation.metrics import ClusteringMetricsEvaluator
 from app.ml.clustering.cluster_namer import generate_descriptive_cluster_name
 
@@ -21,7 +23,100 @@ class DBSCANClusterer:
         self.exact = exact
         self.max_samples = max_samples
         self.approximate_assignment = approximate_assignment
-        self.model = DBSCAN(eps=self.eps, min_samples=self.min_samples, metric="cosine")
+        self.core_sample_indices_: np.ndarray = np.array([], dtype=int)
+
+    @staticmethod
+    def _fit_chunked_cosine(
+        eval_X: sp.csr_matrix,
+        eps: float,
+        min_samples: int,
+        chunk_size: int = 256,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Memory-bounded exact cosine DBSCAN via vector deduplication + 256-row chunked float32 sparse dot products.
+        Eliminates scikit-learn's O(N^2) ~480 MB pairwise matrix allocation on 5,000+ rows.
+        """
+        n_rows = eval_X.shape[0]
+        if n_rows == 0:
+            return np.array([], dtype=int), np.array([], dtype=int)
+
+        X_csr = eval_X.tocsr() if sp.issparse(eval_X) else sp.csr_matrix(eval_X)
+        X_csr = X_csr.astype(np.float32, copy=False)
+
+        # Deduplicate identical feature vectors with sample multiplicity weights
+        sig_to_uid: Dict[bytes, int] = {}
+        unique_indices: List[int] = []
+        row_to_uid = np.empty(n_rows, dtype=int)
+        weights: List[int] = []
+
+        for i in range(n_rows):
+            r = X_csr.getrow(i)
+            h = hashlib.blake2b(digest_size=16)
+            h.update(r.indices.tobytes())
+            h.update(np.round(r.data, 6).tobytes())
+            sig = h.digest()
+            uid = sig_to_uid.get(sig)
+            if uid is None:
+                uid = len(unique_indices)
+                sig_to_uid[sig] = uid
+                unique_indices.append(i)
+                weights.append(1)
+            else:
+                weights[uid] += 1
+            row_to_uid[i] = uid
+
+        n_unique = len(unique_indices)
+        w_arr = np.asarray(weights, dtype=np.int32)
+        X_uniq = normalize(X_csr[unique_indices], norm="l2", copy=True)
+
+        # Compute row norms to identify zero vectors cleanly
+        row_nnz = np.diff(X_uniq.indptr)
+        zero_mask = (row_nnz == 0)
+
+        neighbors: List[np.ndarray] = [None] * n_unique  # type: ignore
+        weighted_deg = np.zeros(n_unique, dtype=np.int32)
+
+        for start in range(0, n_unique, chunk_size):
+            end = min(start + chunk_size, n_unique)
+            sims = X_uniq[start:end].dot(X_uniq.T).toarray().astype(np.float32, copy=False)
+            dists = 1.0 - sims
+            for local_idx in range(end - start):
+                gi = start + local_idx
+                if zero_mask[gi]:
+                    # Zero vectors only match identical zero vectors if any
+                    nbrs = np.where(zero_mask)[0] if eps >= 0.0 else np.array([gi], dtype=int)
+                    # Standard sklearn cosine: zero vector has undefined similarity -> distance 1.0 except to self
+                    if eps < 1.0:
+                        nbrs = np.array([gi], dtype=int)
+                else:
+                    row_d = dists[local_idx]
+                    row_d[zero_mask] = 1.0
+                    nbrs = np.where(row_d <= eps + 1e-6)[0]
+                neighbors[gi] = nbrs
+                weighted_deg[gi] = int(w_arr[nbrs].sum())
+
+        core_uniq = weighted_deg >= min_samples
+        uniq_labels = np.full(n_unique, -1, dtype=int)
+        cluster_id = 0
+
+        for u in range(n_unique):
+            if not core_uniq[u] or uniq_labels[u] != -1:
+                continue
+            uniq_labels[u] = cluster_id
+            q = deque([u])
+            while q:
+                curr = q.popleft()
+                for nb in neighbors[curr]:
+                    if uniq_labels[nb] == -1:
+                        uniq_labels[nb] = cluster_id
+                        if core_uniq[nb]:
+                            q.append(int(nb))
+            cluster_id += 1
+
+        full_labels = uniq_labels[row_to_uid]
+        full_core_mask = core_uniq[row_to_uid]
+        core_indices = np.where(full_core_mask)[0]
+        return full_labels, core_indices
 
     def fit_predict(
         self,
@@ -49,8 +144,11 @@ class DBSCANClusterer:
             eval_records = log_records
             evaluated_count = n_samples
 
-        # Fit DBSCAN on evaluated population
-        sub_labels = self.model.fit_predict(eval_X)
+        # Fit bounded chunked sparse cosine DBSCAN on evaluated population
+        sub_labels, core_sample_indices = self._fit_chunked_cosine(
+            eval_X, eps=self.eps, min_samples=self.min_samples
+        )
+        self.core_sample_indices_ = core_sample_indices
         duration_ms = (time.time() - start_time) * 1000.0
 
         # Build full status and label tracking:
@@ -73,7 +171,7 @@ class DBSCANClusterer:
         n_clusters = len(non_noise_clusters)
 
         # Core sample indices from fitted model
-        core_sample_indices = getattr(self.model, "core_sample_indices_", [])
+        core_sample_indices = self.core_sample_indices_
         n_core = len(core_sample_indices)
 
         # Approximate assignment for unsampled points (if enabled and clusters exist)

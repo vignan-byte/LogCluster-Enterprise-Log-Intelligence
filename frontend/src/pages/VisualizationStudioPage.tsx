@@ -178,7 +178,12 @@ export const VisualizationStudioPage: React.FC<VisualizationStudioPageProps> = (
               <label className="font-medium text-slate-300">Projection Method</label>
               <select
                 value={method}
-                onChange={(e) => setMethod(e.target.value)}
+                onChange={(e) => {
+                  const nextMethod = e.target.value;
+                  setMethod(nextMethod);
+                  if (nextMethod === 'tsne' && sampleLimit > 1500) setSampleLimit(1500);
+                  if (nextMethod === 'pca' && sampleLimit > 2000) setSampleLimit(2000);
+                }}
                 className="w-full bg-slate-950 border border-slate-800 text-slate-200 rounded-lg p-2 focus:outline-none"
               >
                 <option value="svd">TruncatedSVD (Sparse PCA)</option>

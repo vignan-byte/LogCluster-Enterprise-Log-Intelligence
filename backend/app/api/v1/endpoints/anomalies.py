@@ -18,6 +18,7 @@ from app.models.user import UserAccount
 from app.schemas.anomaly import AnomalyDetectionRequest
 from app.services.ml_service import MLService
 from app.services.job_service import JobService, JobConflictError
+from app.ml.resource_limits import validate_anomaly_request_limits, get_max_dataset_records_for_ml
 
 router = APIRouter()
 
@@ -32,6 +33,15 @@ def run_anomaly_detection(
 ):
     ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
     assert_dataset_write_access(ds, user)
+    try:
+        validate_anomaly_request_limits(req)
+        max_rows = get_max_dataset_records_for_ml()
+        if (ds.parsed_count or 0) > max_rows:
+            raise ValueError(
+                f"Dataset has {ds.parsed_count} logs exceeding server limit of {max_rows} logs for anomaly detection."
+            )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if background:
         try:
             job_id = JobService.submit_task(

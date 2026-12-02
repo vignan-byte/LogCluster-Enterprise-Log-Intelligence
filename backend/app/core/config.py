@@ -62,7 +62,12 @@ class Settings(BaseSettings):
     model_config = ConfigDict(env_file=".env", extra="ignore")
 
     def get_signing_secret(self) -> str:
-        secret = (self.LOGCLUSTER_SECRET_KEY or os.getenv("LOGCLUSTER_SECRET_KEY") or "").strip()
+        secret = (
+            self.LOGCLUSTER_SECRET_KEY
+            or os.getenv("LOGCLUSTER_SECRET_KEY")
+            or os.getenv("LOGCLUSTER_JWT_SECRET")
+            or ""
+        ).strip()
         return secret if len(secret) >= 16 else _EPHEMERAL_SECRET
 
     def get_ingest_api_keys(self) -> List[str]:

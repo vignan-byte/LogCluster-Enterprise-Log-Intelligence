@@ -419,3 +419,231 @@ def test_v62_rate_limiting_429():
                 assert "Retry-After" in r.headers
                 break
         assert 429 in statuses, f"Expected HTTP 429 rate limit trigger, got {statuses}"
+
+
+def test_v62_cross_tenant_experiments_jobs_incidents_notes_mllab_and_demo_isolation():
+    with TestClient(app) as client:
+        uniq = uuid.uuid4().hex[:8]
+        hdr_a = _register_and_headers(client, f"tenant_a_{uniq}@example.org", name="Tenant A")
+        hdr_b = _register_and_headers(client, f"tenant_b_{uniq}@example.org", name="Tenant B")
+        demo_tok = client.post("/api/v1/auth/demo-session?role=ANALYST").json()["access_token"]
+        hdr_demo = {"Authorization": f"Bearer {demo_tok}"}
+
+        logs_a = "\n".join(
+            json.dumps({
+                "timestamp": f"2026-12-01T03:00:{i:02d}Z",
+                "level": "ERROR" if i % 4 == 0 else "INFO",
+                "service": "billing-secret",
+                "message": f"Secret tenant A event {i}",
+            })
+            for i in range(12)
+        ).encode()
+        up_a = client.post(
+            "/api/v1/datasets/upload",
+            headers=hdr_a,
+            files={"file": (f"secret_a_{uniq}.jsonl", logs_a, "application/x-ndjson")},
+        )
+        assert up_a.status_code in (200, 201), up_a.text
+        ds_a = up_a.json()["id"]
+
+        # Owner A runs clustering, creates note, triggers incident correlation & queued job
+        km = client.post(f"/api/v1/clustering/{ds_a}/run", headers=hdr_a, json={"algorithm": "kmeans", "n_clusters": 2})
+        assert km.status_code == 200, km.text
+        exp_a = km.json()["experiment_id"]
+
+        note_a = client.post(
+            f"/api/v1/investigations/notes/{ds_a}",
+            headers=hdr_a,
+            json={"title": "Secret A Note", "notes": "Confidential traceback"},
+        )
+        assert note_a.status_code == 200
+        note_id = note_a.json()["id"]
+
+        corr_a = client.post(f"/api/v1/incidents/correlate?dataset_id={ds_a}", headers=hdr_a)
+        assert corr_a.status_code == 200
+        cands = corr_a.json().get("candidates", [])
+        inc_id = cands[0]["id"] if cands else None
+
+        job_q = client.post(
+            f"/api/v1/anomalies/{ds_a}/run?background=true",
+            headers=hdr_a,
+            json={"algorithm": "isolation_forest"},
+        )
+        assert job_q.status_code == 202
+        job_id = job_q.json()["job_id"]
+
+        # Both Tenant B and Demo User must get 403 across ALL Tenant A artifacts
+        for rogue_hdr in (hdr_b, hdr_demo):
+            assert client.get(f"/api/v1/experiments/{ds_a}/matrix", headers=rogue_hdr).status_code == 403
+            assert client.get(f"/api/v1/experiments/{ds_a}/list", headers=rogue_hdr).status_code == 403
+            assert client.get(f"/api/v1/experiments/{ds_a}/active", headers=rogue_hdr).status_code == 403
+            assert client.post(f"/api/v1/experiments/{ds_a}/activate/{exp_a}", headers=rogue_hdr).status_code == 403
+
+            assert client.get(f"/api/v1/jobs/{job_id}", headers=rogue_hdr).status_code == 403
+            assert client.post(f"/api/v1/jobs/{job_id}/cancel", headers=rogue_hdr).status_code == 403
+            assert client.get(f"/api/v1/jobs?dataset_id={ds_a}", headers=rogue_hdr).status_code == 403
+            listed_jobs = [j["job_id"] for j in client.get("/api/v1/jobs", headers=rogue_hdr).json()]
+            assert job_id not in listed_jobs
+
+            assert client.get(f"/api/v1/investigations/notes/{ds_a}", headers=rogue_hdr).status_code == 403
+            assert client.patch(
+                f"/api/v1/investigations/notes/{note_id}/status",
+                headers=rogue_hdr,
+                json={"review_status": "RESOLVED"},
+            ).status_code == 403
+            assert client.delete(f"/api/v1/investigations/notes/{note_id}", headers=rogue_hdr).status_code == 403
+
+            assert client.get(f"/api/v1/incidents?dataset_id={ds_a}", headers=rogue_hdr).status_code == 403
+            if inc_id:
+                assert client.get(f"/api/v1/incidents/{inc_id}", headers=rogue_hdr).status_code == 403
+                assert client.patch(f"/api/v1/incidents/{inc_id}/status?status=RESOLVED", headers=rogue_hdr).status_code == 403
+                assert client.post(f"/api/v1/incidents/{inc_id}/verify-recovery", headers=rogue_hdr).status_code == 403
+            all_inc_ds = {i.get("dataset_id") for i in client.get("/api/v1/incidents", headers=rogue_hdr).json()}
+            assert ds_a not in all_inc_ds
+
+            assert client.post(f"/api/v1/ml-lab/inspect?dataset_id={ds_a}", headers=rogue_hdr).status_code == 403
+            assert client.post(f"/api/v1/ml-lab/advisor/analyze?dataset_id={ds_a}", headers=rogue_hdr).status_code == 403
+            assert client.post(f"/api/v1/ml-lab/association-rules?dataset_id={ds_a}", headers=rogue_hdr).status_code == 403
+            assert client.post("/api/v1/incidents/replay/prepare", headers=rogue_hdr, json={"dataset_id": ds_a}).status_code == 403
+
+        # Demo user uploads a dataset -> Tenant A cannot access or see it
+        up_demo = client.post(
+            "/api/v1/datasets/upload",
+            headers=hdr_demo,
+            files={"file": (f"demo_only_{uniq}.jsonl", logs_a, "application/x-ndjson")},
+        )
+        assert up_demo.status_code in (200, 201)
+        ds_demo = up_demo.json()["id"]
+        assert client.get(f"/api/v1/datasets/{ds_demo}", headers=hdr_a).status_code == 403
+        a_ids = {d["id"] for d in client.get("/api/v1/datasets", headers=hdr_a).json()["items"]}
+        assert ds_demo not in a_ids
+
+        client.delete(f"/api/v1/datasets/{ds_a}", headers=hdr_a)
+        client.delete(f"/api/v1/datasets/{ds_demo}", headers=hdr_demo)
+
+
+def test_v62_server_side_resource_limits_cannot_be_bypassed():
+    with TestClient(app) as client:
+        uniq = uuid.uuid4().hex[:8]
+        hdrs = _register_and_headers(client, f"limits_{uniq}@example.org")
+        logs = "\n".join(f"2026-12-01T00:00:{i%60:02d}Z INFO api Event {i}" for i in range(15)).encode()
+        ds_id = client.post(
+            "/api/v1/datasets/upload",
+            headers=hdrs,
+            files={"file": ("limits.log", logs, "text/plain")},
+        ).json()["id"]
+
+        # Direct API bypass attempts must be rejected cleanly with HTTP 400 or 422
+        assert client.post(
+            f"/api/v1/clustering/{ds_id}/run",
+            headers=hdrs,
+            json={"algorithm": "hierarchical", "sample_limit": 5000},
+        ).status_code == 400
+
+        assert client.post(
+            f"/api/v1/clustering/{ds_id}/run",
+            headers=hdrs,
+            json={"algorithm": "kmedoids", "sample_limit": 5000},
+        ).status_code == 400
+
+        assert client.post(
+            f"/api/v1/clustering/{ds_id}/run",
+            headers=hdrs,
+            json={"algorithm": "kmeans", "max_features": 5000},
+        ).status_code == 422
+
+        assert client.post(
+            f"/api/v1/visualizations/{ds_id}/run",
+            headers=hdrs,
+            json={"method": "tsne", "sample_limit": 4000},
+        ).status_code == 400
+
+        assert client.post(
+            f"/api/v1/visualizations/{ds_id}/run",
+            headers=hdrs,
+            json={"method": "pca", "sample_limit": 4000},
+        ).status_code == 400
+
+        assert client.post(
+            "/api/v1/experiments/benchmark-validation?n_samples=50000",
+            headers=hdrs,
+        ).status_code == 400
+
+        client.delete(f"/api/v1/datasets/{ds_id}", headers=hdrs)
+
+
+def test_v62_populated_v61_to_v62_migration_and_rollback(tmp_path):
+    from sqlalchemy import create_engine, text
+    from alembic import command
+    from alembic.config import Config
+    from pathlib import Path
+    from app.core.security import create_access_token, hash_password_pbkdf2
+
+    db_file = tmp_path / "v61_populated.db"
+    db_url = f"sqlite:///{db_file.as_posix()}"
+    backend_dir = Path(__file__).resolve().parents[1]
+    alembic_cfg = Config(str(backend_dir / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    alembic_cfg.set_main_option("sqlalchemy.url", db_url)
+
+    # 1. Initialize database strictly at V6.1.0 schema revision (0005)
+    command.upgrade(alembic_cfg, "0005_v6_reliability_and_isolation")
+
+    eng = create_engine(db_url)
+    with eng.begin() as conn:
+        # Insert V6.1.0 datasets (1 seeded public sample + 1 legacy private user upload), log, experiment, job, baseline
+        conn.execute(text("""
+            INSERT INTO datasets (id, name, original_filename, file_path, file_size_bytes, format_type, total_lines, parsed_count, malformed_count, duplicate_count, status)
+            VALUES
+              ('ds-seeded-auth', 'Synthetic Auth Service Logs', 'auth.log', '/tmp/auth.log', 100, 'standard', 1, 1, 0, 0, 'READY'),
+              ('ds-legacy-priv', 'Legacy Private Prod Logs', 'legacy.log', '/tmp/legacy.log', 120, 'standard', 1, 1, 0, 0, 'READY')
+        """))
+        conn.execute(text("""
+            INSERT INTO log_records (id, dataset_id, line_number, raw_text, cleaned_text, template, level, source, service, message, is_duplicate, is_anomaly)
+            VALUES
+              ('log-1', 'ds-seeded-auth', 1, 'INFO auth ok', 'info auth ok', 'INFO auth ok', 'INFO', 'app', 'auth-service', 'ok', 0, 0),
+              ('log-2', 'ds-legacy-priv', 1, 'ERROR db secret fail', 'error db secret fail', 'ERROR db secret fail', 'ERROR', 'app', 'db-service', 'secret fail', 0, 1)
+        """))
+        conn.execute(text("""
+            INSERT INTO ml_experiments (id, dataset_id, task_type, algorithm, parameters, metrics, execution_time_ms, is_active, sample_size, evaluated_samples)
+            VALUES ('exp-v61', 'ds-legacy-priv', 'CLUSTERING', 'kmeans', '{}', '{}', 12.5, 1, 1, 1)
+        """))
+        conn.execute(text("""
+            INSERT INTO processing_jobs (id, dataset_id, job_type, status, progress, phase, execution_mode, payload_json)
+            VALUES ('job-v61', 'ds-legacy-priv', 'CLUSTERING', 'COMPLETED', 1.0, 'Done', 'DURABLE_QUEUE', '{}')
+        """))
+        conn.execute(text("""
+            INSERT INTO behavior_baselines (id, dataset_id, version, status, normal_error_rate, normal_anomaly_score_mean, normal_anomaly_score_std, sample_count)
+            VALUES ('base-v61', 'ds-legacy-priv', 1, 'ESTABLISHED', 0.05, 0.1, 0.02, 50)
+        """))
+
+    # 2. Upgrade populated V6.1.0 DB to V6.2.0 head (0006_v62_security_and_isolation)
+    command.upgrade(alembic_cfg, "head")
+
+    with eng.connect() as conn:
+        rev = conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).scalar()
+        assert rev == "0006_v62_security_and_isolation"
+
+        rows = {
+            r[0]: (r[1], r[2])
+            for r in conn.execute(text("SELECT id, owner_id, is_public_demo FROM datasets")).fetchall()
+        }
+        # Public sample automatically becomes readable demo; legacy upload remains private (is_public_demo=0, owner_id=NULL)
+        assert rows["ds-seeded-auth"] == (None, 1)
+        assert rows["ds-legacy-priv"] == (None, 0)
+
+        # Pre-existing records remain intact
+        assert conn.execute(text("SELECT COUNT(*) FROM ml_experiments WHERE id='exp-v61'")).scalar() == 1
+        assert conn.execute(text("SELECT COUNT(*) FROM processing_jobs WHERE id='job-v61'")).scalar() == 1
+        assert conn.execute(text("SELECT COUNT(*) FROM behavior_baselines WHERE id='base-v61'")).scalar() == 1
+
+    # 3. Verify rollback (0006 -> 0005) and clean re-upgrade preserve pre-existing V6.1 data
+    command.downgrade(alembic_cfg, "0005_v6_reliability_and_isolation")
+    with eng.connect() as conn:
+        assert conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).scalar() == "0005_v6_reliability_and_isolation"
+        assert conn.execute(text("SELECT COUNT(*) FROM datasets")).scalar() == 2
+
+    command.upgrade(alembic_cfg, "0006_v62_security_and_isolation")
+    with eng.connect() as conn:
+        assert conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).scalar() == "0006_v62_security_and_isolation"
+    eng.dispose()

@@ -35,13 +35,14 @@ class KMedoidsClusterer:
         if n_samples == 0:
             raise ValueError("Cannot cluster an empty dataset.")
 
-        is_sampled = n_samples > self.max_samples
+        effective_max = min(int(self.max_samples), 1500)
+        is_sampled = n_samples > effective_max
         if is_sampled:
-            np.random.seed(self.random_state)
-            eval_indices = np.random.choice(n_samples, size=self.max_samples, replace=False)
+            rng = np.random.RandomState(self.random_state)
+            eval_indices = rng.choice(n_samples, size=effective_max, replace=False)
             eval_sparse = X[eval_indices]
             eval_records = [log_records[i] for i in eval_indices]
-            evaluated_count = self.max_samples
+            evaluated_count = effective_max
         else:
             eval_indices = np.arange(n_samples)
             eval_sparse = X
@@ -50,8 +51,9 @@ class KMedoidsClusterer:
 
         effective_k = min(self.n_clusters, evaluated_count)
 
-        # Compute cosine pairwise distance matrix for evaluated sample
-        dist_matrix = pairwise_distances(eval_sparse, metric="cosine")
+        # Compute float32 cosine pairwise distance matrix for bounded sample (<= 9 MB)
+        eval_f32 = eval_sparse.astype(np.float32) if sp.issparse(eval_sparse) else np.asarray(eval_sparse, dtype=np.float32)
+        dist_matrix = pairwise_distances(eval_f32, metric="cosine").astype(np.float32, copy=False)
 
         # 1. Initialize medoids using k-means++ style heuristic on distance matrix
         np.random.seed(self.random_state)
